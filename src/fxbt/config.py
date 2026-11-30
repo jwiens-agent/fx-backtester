@@ -20,11 +20,11 @@ semantically bad (an impossible calendar date, a number too large to
 convert to `float`) -- is also raised as a `ConfigError`, with the file
 path at the start of the message, using `raise ... from None`.
 
-YAML is parsed with `yaml.safe_load` (for a `--param` value) or with a
-`yaml.SafeLoader` subclass (`_ConfigLoader`, for a config file) only --
-never `yaml.load`/`yaml.unsafe_load`/`yaml.full_load` with an unsafe
-loader -- so a config file can never construct an arbitrary Python
-object. `_ConfigLoader` additionally leaves YAML timestamps as plain
+YAML is parsed with `_ConfigLoader` (a `yaml.SafeLoader` subclass) for
+both a config file and a `--param` value -- never `yaml.load`/
+`yaml.unsafe_load`/`yaml.full_load` with an unsafe loader -- so a
+config file can never construct an arbitrary Python object.
+`_ConfigLoader` additionally leaves YAML timestamps as plain
 strings (instead of letting PyYAML construct a `date`/`datetime` while
 parsing), so a bad date in a YAML file surfaces through this module's
 own `parse_utc`/`ConfigError` path exactly like the JSON form, instead
@@ -412,6 +412,12 @@ def load_config(path: str | Path) -> RunConfig:
             raise ConfigError(f"{path}: invalid YAML: {exc}") from None
         except (ValueError, TypeError, RecursionError) as exc:
             raise ConfigError(f"{path}: invalid YAML: {exc}") from None
+        except Exception as exc:  # noqa: BLE001 - F1: PyYAML's constructors for
+            # some tags (e.g. `!!bool foo`) raise a bare KeyError/other
+            # exception instead of yaml.YAMLError/ValueError/TypeError/
+            # RecursionError; without this catch-all it would escape
+            # load_config as an uncaught, un-ConfigError'd exception.
+            raise ConfigError(f"{path}: invalid YAML: {exc}") from None
     elif suffix == ".json":
         try:
             raw = json.loads(text)
@@ -441,6 +447,11 @@ def _parse_cli_param(item: str) -> tuple[str, Any]:
     try:
         value = yaml.load(raw_value, Loader=_ConfigLoader)  # noqa: S506 - SafeLoader subclass
     except (yaml.YAMLError, ValueError, TypeError, RecursionError) as exc:
+        raise ConfigError(f"--param {item!r}: invalid YAML scalar: {exc}") from None
+    except Exception as exc:  # noqa: BLE001 - F1: same catch-all as load_config's
+        # YAML branch, for the same reason (a PyYAML tag constructor
+        # raising something other than YAMLError/ValueError/TypeError/
+        # RecursionError, e.g. `!!int ''`).
         raise ConfigError(f"--param {item!r}: invalid YAML scalar: {exc}") from None
     if not isinstance(value, bool | int | float | str) and value is not None:
         raise ConfigError(f"--param {item!r}: value must be a scalar, got {type(value).__name__}")

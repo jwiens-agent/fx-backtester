@@ -350,15 +350,33 @@ def test_broken_unused_user_file_does_not_block_planning(tmp_path) -> None:
 
 
 def test_requesting_the_broken_algorithm_itself_is_a_config_error(tmp_path) -> None:
-    """A run that requests an algorithm whose file failed to import is a
-    config error: the name is simply not in the registry (it never got
-    registered), so plan() raises exactly as for any other unknown name.
+    """m4 (T15 correction round 1): a run that requests an algorithm
+    whose file failed to import by the file's own stem gets a config
+    error naming the real import error, not a bare "unknown algorithm"
+    -- the name was never missing by chance, so the message should say
+    why.
     """
     (tmp_path / "algos").mkdir()
     (tmp_path / "algos" / "broken.py").write_text("def broken(\n")
     registry = discover(tmp_path / "algos")
 
     cfg = _cfg(algorithms=[AlgorithmConfig(name="broken", params={})])
+    with pytest.raises(
+        ConfigError, match=r"algorithms\[0\]\.name: algorithm 'broken' failed to import"
+    ):
+        plan(cfg, registry)
+
+
+def test_requesting_an_unknown_algorithm_with_no_matching_broken_file_says_unknown(
+    tmp_path,
+) -> None:
+    """The "unknown algorithm" wording is still used when there is no
+    broken file whose stem matches the requested name."""
+    (tmp_path / "algos").mkdir()
+    (tmp_path / "algos" / "broken.py").write_text("def broken(\n")
+    registry = discover(tmp_path / "algos")
+
+    cfg = _cfg(algorithms=[AlgorithmConfig(name="no_such_algo", params={})])
     with pytest.raises(ConfigError, match=r"algorithms\[0\]\.name: unknown algorithm"):
         plan(cfg, registry)
 

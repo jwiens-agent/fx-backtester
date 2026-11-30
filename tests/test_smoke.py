@@ -36,7 +36,9 @@ def test_cli_fetch_without_args_is_a_usage_error() -> None:
     assert result.stdout == ""
 
 
-def test_cli_run_not_implemented() -> None:
+def test_cli_run_without_args_is_a_usage_error() -> None:
+    """`run` is implemented as of T15; bare invocation is a usage error
+    (exit 2), not the old "not implemented yet" stub message."""
     result = subprocess.run(
         [sys.executable, "-m", "fxbt", "run"],
         capture_output=True,
@@ -44,7 +46,8 @@ def test_cli_run_not_implemented() -> None:
         check=False,
     )
     assert result.returncode == 2
-    assert "not implemented yet" in result.stderr
+    assert result.stdout == ""
+    assert "not implemented" not in result.stderr
 
 
 def test_cli_list_algos_runs_and_lists_sma_cross() -> None:
