@@ -2,7 +2,7 @@
 
 Repo: `/Users/jwiens/hermes-workspace/repos/fx-backtester`. Branch:
 `feat/t17-donchian`. PR: https://github.com/jwiens-agent/fx-backtester/pull/19.
-Final head: `171c64ba90bda1d93ab29785a7e4d06e11e1fcc5`.
+Final head: `373506b66dcd8ed4f501fa80c7f3d14de6887056`.
 
 This round fixes architect finding F1 (PR #19 review) on
 `src/fxbt/examples/donchian_atr.py`'s exit rule. The underlying
@@ -141,13 +141,13 @@ test).
 
 ## CI
 
-Exact head `171c64ba90bda1d93ab29785a7e4d06e11e1fcc5`, run
-`46523173616`: `lint`, `test (3.13)`, `test (3.11)`, `ci` all
+Exact head `373506b66dcd8ed4f501fa80c7f3d14de6887056`, run
+`46524104060`: `lint`, `test (3.13)`, `test (3.11)`, `ci` all
 `completed`/`success`. Verify with:
 
 ```
-gh api "repos/jwiens-agent/fx-backtester/actions/runs?head_sha=171c64ba90bda1d93ab29785a7e4d06e11e1fcc5" --jq '.workflow_runs[] | {name, status, conclusion}'
-gh api repos/jwiens-agent/fx-backtester/actions/runs/46523173616/jobs --jq '.jobs[] | {name, status, conclusion}'
+gh api "repos/jwiens-agent/fx-backtester/actions/runs?head_sha=373506b66dcd8ed4f501fa80c7f3d14de6887056" --jq '.workflow_runs[] | {name, status, conclusion}'
+gh api repos/jwiens-agent/fx-backtester/actions/runs/46524104060/jobs --jq '.jobs[] | {name, status, conclusion}'
 ```
 
 ## Frozen files (should be unchanged against `origin/main`'s `docs/PLAN.md`, `SPEC.md`)

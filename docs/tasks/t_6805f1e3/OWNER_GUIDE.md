@@ -82,7 +82,7 @@ running it from the command line changed:
 
 5. **CI is green on the exact head.**
    ```
-   gh api "repos/jwiens-agent/fx-backtester/actions/runs?head_sha=171c64ba90bda1d93ab29785a7e4d06e11e1fcc5" \
+   gh api "repos/jwiens-agent/fx-backtester/actions/runs?head_sha=373506b66dcd8ed4f501fa80c7f3d14de6887056" \
      --jq '.workflow_runs[] | {name, status, conclusion}'
    ```
    Expect `{"name":"CI","status":"completed","conclusion":"success"}`.
