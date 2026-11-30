@@ -19,6 +19,7 @@ from fxbt.discovery import discover
 from fxbt.engine import backtest
 from fxbt.examples.donchian_atr import DonchianAtr
 from fxbt.indicators import atr as atr_fn
+from fxbt.indicators import rolling_max_prev, rolling_min_prev, sma
 from fxbt.signals import Signals
 from fxbt.synthetic import synthetic_candles
 from fxbt.testing import assert_no_lookahead
@@ -322,6 +323,192 @@ def test_opposite_confirmed_breakout_reverses() -> None:
     assert trades.exit_index[0] == trades.entry_index[1]
 
 
+def test_exact_midline_touch_does_not_close_long_against_plan() -> None:
+    """R2(a): architect's hand-built exact-touch repro (PR #19 correction 1).
+
+    period=atr_period=volume_period=3, volume_factor=0.5, close =
+    [1.0, 1.1, 1.0, 1.2, 1.1, 1.1, 1.2, 1.25, 1.3], high=low=close.
+    Midline = [nan, nan, nan, 1.05, 1.1, 1.1, 1.15, 1.15, 1.175]. A
+    long opens at index 3; close sits exactly on the midline at index
+    4 (1.1 == 1.1) and index 5 (1.1 == 1.1), then rises to 1.2 at
+    index 6. The direction-naive merged exit (`cross_below | cross_above`)
+    treats the touch-then-rise as a `cross_above` and incorrectly
+    closes the long at index 6, even though that candle moves in the
+    long's favour. Gating by `last_dir` (R1) must not fire a CLOSE
+    there: the long is held to the end of the series.
+    """
+    close = np.array([1.0, 1.1, 1.0, 1.2, 1.1, 1.1, 1.2, 1.25, 1.3])
+    candles = _exact_candles(close)
+    algo = DonchianAtr(period=3, atr_period=1, volume_period=1, volume_factor=0.5)
+    signals = algo.signals(candles)
+
+    assert signals.action[3] == Signals.LONG
+    assert signals.action[6] != Signals.CLOSE
+    # No CLOSE at all after the entry: the long is held to the end.
+    assert Signals.CLOSE not in signals.action[4:]
+
+    result = backtest(algo, candles, spread_pips=0.0)
+    trades = result.trades
+    assert len(trades) >= 1
+    assert trades.direction[0] == Signals.LONG
+    assert trades.exit_reason[0] == "end_of_data"
+
+
+def test_exact_midline_touch_does_not_close_short_against_plan() -> None:
+    """R2(a) mirrored: the short-side analogue of the test above."""
+    close = -np.array([1.0, 1.1, 1.0, 1.2, 1.1, 1.1, 1.2, 1.25, 1.3])
+    candles = _exact_candles(close)
+    algo = DonchianAtr(period=3, atr_period=1, volume_period=1, volume_factor=0.5)
+    signals = algo.signals(candles)
+
+    assert signals.action[3] == Signals.SHORT
+    assert signals.action[6] != Signals.CLOSE
+    assert Signals.CLOSE not in signals.action[4:]
+
+    result = backtest(algo, candles, spread_pips=0.0)
+    trades = result.trades
+    assert len(trades) >= 1
+    assert trades.direction[0] == Signals.SHORT
+    assert trades.exit_reason[0] == "end_of_data"
+
+
+def _exact_candles(close: np.ndarray) -> Candles:
+    """Hand-built series with high == low == close exactly (architect repro)."""
+    n = len(close)
+    time = np.datetime64("2024-01-01T00:00:00", "s") + np.arange(n, dtype="int64") * np.timedelta64(
+        1, "h"
+    )
+    volume = np.ones(n, dtype=np.float64)
+    return Candles(
+        time=time,
+        open=close,
+        high=close,
+        low=close,
+        close=close,
+        volume=volume,
+        instrument="EUR_USD",
+        granularity="H1",
+    )
+
+
+def _round_candles(candles: Candles, decimals: int) -> Candles:
+    """Round OHLC to `decimals` places (an instrument price grid), while
+    keeping the low <= min(open, close) <= max(open, close) <= high
+    invariant that `Candles.__post_init__` enforces."""
+    open_ = np.round(candles.open, decimals)
+    high = np.round(candles.high, decimals)
+    low = np.round(candles.low, decimals)
+    close = np.round(candles.close, decimals)
+    low = np.minimum(low, np.minimum(open_, close))
+    high = np.maximum(high, np.maximum(open_, close))
+    return Candles(
+        time=candles.time,
+        open=open_,
+        high=high,
+        low=low,
+        close=close,
+        volume=candles.volume,
+        instrument=candles.instrument,
+        granularity=candles.granularity,
+    )
+
+
+def _position_from_action(action: np.ndarray) -> np.ndarray:
+    """Position held *after* each candle, derived from `action` alone:
+    LONG/SHORT set the position, CLOSE clears it (a no-op while already
+    flat), NONE leaves it unchanged."""
+    pos = np.zeros(len(action), dtype=np.int64)
+    current = 0
+    for i, a in enumerate(action):
+        if a == Signals.LONG:
+            current = 1
+        elif a == Signals.SHORT:
+            current = -1
+        elif a == Signals.CLOSE:
+            current = 0
+        pos[i] = current
+    return pos
+
+
+def _plan_rule_reference_position(candles: Candles, algo: DonchianAtr) -> tuple[np.ndarray, bool]:
+    """Position-aware loop reference of docs/PLAN.md's T17 exit rule,
+    independent of `DonchianAtr.signals`'s vectorized implementation.
+
+    Returns `(position, touched_while_open)`, where `touched_while_open`
+    is True iff at least one candle had `close[i] == mid[i]` exactly
+    while a position was already open going into that candle -- the
+    case R1 exists to handle correctly.
+    """
+    high, low, close = candles.high, candles.low, candles.close
+    volume = np.asarray(candles.volume, dtype=np.float64)
+
+    upper = rolling_max_prev(high, algo.period)
+    lower = rolling_min_prev(low, algo.period)
+    mid = (upper + lower) / 2.0
+
+    atr_vals = atr_fn(high, low, close, algo.atr_period)
+    size = algo._size_array(atr_vals)
+    size_ready = np.isfinite(size)
+
+    volume_avg = sma(volume, algo.volume_period)
+    volume_confirmed = (
+        np.isfinite(volume_avg) & np.isfinite(volume) & (volume > algo.volume_factor * volume_avg)
+    )
+    breakout_long = np.isfinite(close) & np.isfinite(upper) & (close > upper)
+    breakout_short = np.isfinite(close) & np.isfinite(lower) & (close < lower)
+    long_entry = breakout_long & volume_confirmed & size_ready
+    short_entry = breakout_short & volume_confirmed & size_ready
+
+    n = len(close)
+    position = np.zeros(n, dtype=np.int64)
+    touched_while_open = False
+    pos = 0
+    for i in range(n):
+        pre_pos = pos
+        if long_entry[i]:
+            # Entry beats exit on the same index (§3.4); an opposite
+            # confirmed breakout also reverses an open position.
+            pos = 1
+        elif short_entry[i]:
+            pos = -1
+        elif pos == 1 and close[i] < mid[i]:
+            # PLAN T17: a long closes when close falls below the midline.
+            pos = 0
+        elif pos == -1 and close[i] > mid[i]:
+            # PLAN T17: a short closes when close rises above the midline.
+            pos = 0
+        position[i] = pos
+        if pre_pos != 0 and np.isfinite(mid[i]) and close[i] == mid[i]:
+            touched_while_open = True
+    return position, touched_while_open
+
+
+@pytest.mark.parametrize("seed", [2, 3, 5, 6, 8])
+def test_position_series_matches_plan_rule_on_grid_rounded_data(seed: int) -> None:
+    """R2(b): grid-rounded property test.
+
+    Round 5000 M5 synthetic candles to 5 dp (the OANDA price grid) so
+    `close == mid` ties occur with real frequency, then assert that the
+    position series derived from `signals().action` matches a
+    position-aware loop reference of the PLAN rule exactly. The test
+    also asserts that an exact touch while a position is open actually
+    happens, so it cannot pass vacuously (without ever exercising R1).
+    """
+    candles = synthetic_candles(5000, start="2024-01-01", granularity="M5", seed=seed)
+    candles = _round_candles(candles, 5)
+    algo = DonchianAtr()
+    signals = algo.signals(candles)
+
+    actual_position = _position_from_action(signals.action)
+    reference_position, touched_while_open = _plan_rule_reference_position(candles, algo)
+
+    assert touched_while_open, (
+        f"seed={seed}: expected at least one exact close==mid touch while a "
+        "position was open; the test would pass vacuously otherwise"
+    )
+    np.testing.assert_array_equal(actual_position, reference_position)
+
+
 # ---------------------------------------------------------------------------
 # Fill rule: a signal at i fills at open[i+1] (same-candle-fill mutant).
 # ---------------------------------------------------------------------------
@@ -512,6 +699,28 @@ def test_no_entries_with_nan_size() -> None:
     signals = algo.signals(candles)
     entry_mask = (signals.action == Signals.LONG) | (signals.action == Signals.SHORT)
     assert np.all(np.isfinite(signals.size[entry_mask]))
+
+
+def test_no_entries_with_nan_size_when_atr_warms_up_slower_than_channel() -> None:
+    """N3 (non-blocking): `atr_period > period` is the only case where
+    ATR is still warming up (size NaN) after the Donchian channel is
+    already defined. Dropping the `& size_ready` gate from `long_entry`/
+    `short_entry` survives every other test in this file because they
+    all use `atr_period <= period`; this kills that mutant (it raises
+    `ValueError: size: non-finite value ... where an entry is set` from
+    `Signals.from_masks`, since an entry fires at index 5, inside the
+    period=3..atr_period=10 warm-up gap, with a still-NaN size)."""
+    candles = synthetic_candles(500, start="2024-01-01", granularity="M5", seed=0)
+    algo = DonchianAtr(period=3, atr_period=10, volume_period=3, volume_factor=1.0)
+    signals = algo.signals(candles)  # must not raise (from_masks rejects NaN entry sizes)
+    entry_mask = (signals.action == Signals.LONG) | (signals.action == Signals.SHORT)
+    assert entry_mask.any()
+    assert np.all(np.isfinite(signals.size[entry_mask]))
+    # The channel (period=3) is ready well before ATR (atr_period=10); at
+    # least one early candle in that gap has no entry, confirming the
+    # test actually exercises the size_ready gate rather than passing
+    # vacuously because the two windows happen to line up.
+    assert not entry_mask[:10].any()
 
 
 def test_volume_is_validated_present_and_finite() -> None:

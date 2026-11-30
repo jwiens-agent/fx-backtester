@@ -18,18 +18,26 @@ average gives no signal at all on that candle.
 
 Exit: the opposite, volume-confirmed breakout reverses the position
 (the engine's state machine, §3.5). Otherwise, a position closes when
-`close` crosses the channel midline -- `cross_below` for a long,
-`cross_above` for a short -- rather than merely being on one side of
-it, so the exit fires once, at the crossing candle, not on every
-candle afterwards. Because a freshly opened long always starts above
-the midline (the breakout candle is above the whole upper channel) and
-a freshly opened short always starts below it, the very first midline
-crossing after any entry is guaranteed to be the correct one for that
-entry's direction; a crossing that fires while flat (before the first
-entry, or after an exit and before the next one) is a documented
-engine no-op (§3.4/§3.5), so a single merged `exit` mask covers both
-directions correctly without needing to track the current position
-itself.
+`close` crosses the channel midline against its own direction: a long
+exits on `cross_below(close, midline)`, a short exits on
+`cross_above(close, midline)`. Which one applies at index `i` depends
+on `last_dir[i]`, the direction of the most recent entry at or before
+`i` (`+1` after a long entry, `-1` after a short entry, `0` before the
+first entry), computed without a per-candle loop: an index array that
+is only set at entry candles and `-1` elsewhere, pushed forward with
+`np.maximum.accumulate`, then mapped back to `+1`/`-1`/`0`. The merged
+exit mask is
+`((last_dir == 1) & cross_below(close, midline)) | ((last_dir == -1)
+& cross_above(close, midline))`. This matters at an exact touch:
+`cross_above`/`cross_below` both require the *previous* candle to be
+on (or at) the other side, so if `close` sits exactly on the midline
+one candle and then crosses it, a direction-naive merged mask
+(`cross_below | cross_above`) would close a long on the very crossing
+that is actually a move in its favour. Gating each half by
+`last_dir` prevents that: an entry still beats an exit on the same
+candle (the engine's precedence, §3.4), and an exit mask bit while
+flat (before the first entry, or after a close and before the next
+entry) is a documented no-op.
 
 Size: `size = clip(target_atr / atr[i], min_size, max_size)`. When
 `target_atr` is `None` (the default), the target is the *expanding*
@@ -161,9 +169,11 @@ class DonchianAtr:
                 target = np.where(count > 0, cumsum / count, np.nan)
         with np.errstate(invalid="ignore", divide="ignore"):
             raw = target / atr_vals
-        # np.clip propagates NaN through unchanged, so a NaN target or
-        # a NaN/zero atr_vals[i] (warm-up) stays NaN here, never a
-        # fabricated finite size.
+        # np.clip propagates NaN through unchanged, so a NaN target
+        # stays NaN here, never a fabricated finite size. A NaN
+        # atr_vals[i] (warm-up) also stays NaN, but a *zero* atr_vals[i]
+        # with a positive target gives +inf, which np.clip clips down
+        # to max_size (not NaN).
         return np.clip(raw, self.min_size, self.max_size)
 
     def signals(self, candles: Candles) -> Signals:
@@ -198,7 +208,23 @@ class DonchianAtr:
         long_entry = breakout_long & volume_confirmed & size_ready
         short_entry = breakout_short & volume_confirmed & size_ready
 
-        exit_mask = cross_below(close, midline) | cross_above(close, midline)
+        # Direction of the most recent entry at or before i: +1 after a
+        # long entry, -1 after a short entry, 0 before the first entry.
+        # Computed without a per-candle loop: seed an index array with
+        # the entry position wherever an entry happened and -1
+        # elsewhere, forward-fill with a running max (entries only move
+        # the index forward), then look up the direction at that index.
+        entry_idx = np.where(long_entry | short_entry, np.arange(n), -1)
+        last_entry_idx = np.maximum.accumulate(entry_idx)
+        last_dir = np.where(
+            last_entry_idx < 0,
+            0,
+            np.where(long_entry[np.clip(last_entry_idx, 0, n - 1)], 1, -1),
+        )
+
+        exit_mask = ((last_dir == 1) & cross_below(close, midline)) | (
+            (last_dir == -1) & cross_above(close, midline)
+        )
 
         return Signals.from_masks(
             n, long_entry=long_entry, short_entry=short_entry, exit=exit_mask, size=size
