@@ -410,10 +410,14 @@ def load_config(path: str | Path) -> RunConfig:
             raise ConfigError(f"{path}: invalid YAML{loc}: {problem}") from None
         except yaml.YAMLError as exc:
             raise ConfigError(f"{path}: invalid YAML: {exc}") from None
+        except (ValueError, TypeError, RecursionError) as exc:
+            raise ConfigError(f"{path}: invalid YAML: {exc}") from None
     elif suffix == ".json":
         try:
             raw = json.loads(text)
         except json.JSONDecodeError as exc:
+            raise ConfigError(f"{path}: invalid JSON: {exc}") from None
+        except (ValueError, TypeError, RecursionError) as exc:
             raise ConfigError(f"{path}: invalid JSON: {exc}") from None
     else:
         raise ConfigError(
@@ -431,12 +435,14 @@ def _parse_cli_param(item: str) -> tuple[str, Any]:
         raise ConfigError(f"--param {item!r}: must be of the form key=value")
     if not key:
         raise ConfigError(f"--param {item!r}: key must not be empty")
-    # §3.10: "--param values are parsed as YAML scalars."
+    # §3.10: "--param values are parsed as YAML scalars." Use the same
+    # `_ConfigLoader` as the file form so dates stay plain strings (YAML/
+    # flags parity) and no YAML 1.1 timestamp resolver runs during parsing.
     try:
-        value = yaml.safe_load(raw_value)
-    except yaml.YAMLError as exc:
+        value = yaml.load(raw_value, Loader=_ConfigLoader)  # noqa: S506 - SafeLoader subclass
+    except (yaml.YAMLError, ValueError, TypeError, RecursionError) as exc:
         raise ConfigError(f"--param {item!r}: invalid YAML scalar: {exc}") from None
-    if isinstance(value, list | dict):
+    if not isinstance(value, bool | int | float | str) and value is not None:
         raise ConfigError(f"--param {item!r}: value must be a scalar, got {type(value).__name__}")
     return key, value
 

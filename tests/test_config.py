@@ -296,16 +296,97 @@ def test_truncated_json_is_config_error(tmp_path) -> None:
 
 
 def test_yaml_invalid_calendar_date_is_config_error_with_field_path(tmp_path) -> None:
-    """`to: 2024-02-30` is not a valid calendar date. Thanks to the
-    `_ConfigLoader` (R1), the value reaches `parse_utc` as the plain
-    string `\"2024-02-30\"`, exactly like the JSON form would, so the
-    error names the field path `ranges[0].to` instead of escaping as a
-    bare `ValueError: day is out of range for month` from inside
-    `yaml.load`."""
-    cfg = _base_config(ranges=[{"from": "2024-01-01", "to": "2024-02-30"}])
+    """`to: 2024-02-30` (written LITERALLY, unquoted) is not a valid
+    calendar date. `yaml.safe_dump` would quote this string because it
+    matches YAML's timestamp resolver pattern, which would make the test
+    pass even without `_ConfigLoader` (mutant L1: reverting to plain
+    `yaml.SafeLoader`) -- so the YAML text is written by hand here, with
+    the date bare. Thanks to `_ConfigLoader` (R1), the value reaches
+    `parse_utc` as the plain string `\"2024-02-30\"`, exactly like the
+    JSON form would, so the error names the field path `ranges[0].to`
+    instead of escaping as a bare `ValueError: day is out of range for
+    month` from inside `yaml.load`.
+
+    Kills mutant L1 (`_ConfigLoader` -> `yaml.SafeLoader`): with the
+    timestamp resolver active, `yaml.load` itself raises `ValueError`
+    while constructing the implicit timestamp, before `ConfigError` with
+    the `ranges[0].to` field path is ever raised.
+    """
     path = tmp_path / "cfg.yaml"
-    path.write_text(yaml.safe_dump(cfg))
+    path.write_text(
+        "algorithms:\n"
+        "  - {name: sma_cross, params: {fast: 10, slow: 30}}\n"
+        "instruments: [EUR_USD]\n"
+        "granularities: [H1]\n"
+        "ranges:\n"
+        "  - {from: 2024-01-01, to: 2024-02-30}\n"
+    )
     with pytest.raises(ConfigError, match=r"ranges\[0\]\.to:"):
+        load_config(path)
+
+
+def test_yaml_int_tag_bad_value_is_config_error(tmp_path) -> None:
+    """YAML `!!int abc` raises a raw `ValueError` from inside `yaml.load`
+    (the int constructor calls `int("abc")`) unless `load_config` wraps
+    it. Kills mutant: removing the `except (ValueError, TypeError,
+    RecursionError)` clause added to the YAML branch in R1 (F2); without
+    it this raw `ValueError` escapes `load_config` instead of becoming a
+    `ConfigError` naming the file path.
+    """
+    path = tmp_path / "cfg.yaml"
+    path.write_text("workers: !!int abc\n")
+    with pytest.raises(ConfigError, match=re.escape(str(path))):
+        load_config(path)
+
+
+def test_yaml_timestamp_tag_bad_calendar_date_is_config_error(tmp_path) -> None:
+    """An explicit `!!timestamp` tag bypasses `_ConfigLoader`'s removed
+    *implicit* resolver (the tag is explicit), so PyYAML's timestamp
+    constructor still runs and raises a raw `ValueError` for an invalid
+    calendar date. Kills the same R1/F2 `ValueError` catch in the YAML
+    branch of `load_config` as the test above, via a different trigger
+    (an explicit tag instead of the implicit resolver).
+    """
+    path = tmp_path / "cfg.yaml"
+    path.write_text("name: !!timestamp 2024-02-30\n")
+    with pytest.raises(ConfigError, match=re.escape(str(path))):
+        load_config(path)
+
+
+def test_yaml_5000_digit_integer_is_config_error(tmp_path) -> None:
+    """A 5000-digit integer literal exceeds Python's (and PyYAML's)
+    default integer-string conversion length limit, raising a raw
+    `ValueError: Exceeds the limit (4300 digits) ...` while `yaml.load`
+    itself resolves the scalar to an int -- before `_validate_number`
+    ever runs. Kills the R1/F2 `ValueError` catch in the YAML branch.
+    """
+    path = tmp_path / "cfg.yaml"
+    path.write_text(f"spread_pips: {'9' * 5000}\n")
+    with pytest.raises(ConfigError, match=re.escape(str(path))):
+        load_config(path)
+
+
+def test_json_5000_digit_integer_is_config_error(tmp_path) -> None:
+    """Same as the YAML case, but via `json.loads`: a 5000-digit integer
+    literal raises a raw `ValueError` from the int-string conversion
+    limit. Kills the R1/F2 `ValueError` catch in the JSON branch of
+    `load_config`.
+    """
+    path = tmp_path / "cfg.json"
+    path.write_text(f'{{"spread_pips": {"9" * 5000}}}')
+    with pytest.raises(ConfigError, match=re.escape(str(path))):
+        load_config(path)
+
+
+def test_json_deeply_nested_is_config_error(tmp_path) -> None:
+    """Deeply nested JSON (100000 levels of `[`) exhausts the C stack
+    during `json.loads`'s recursive descent and raises a raw
+    `RecursionError`. Kills the R1/F2 `RecursionError` catch in the JSON
+    branch of `load_config`.
+    """
+    path = tmp_path / "cfg.json"
+    path.write_text("[" * 100_000)
+    with pytest.raises(ConfigError, match=re.escape(str(path))):
         load_config(path)
 
 
@@ -533,6 +614,81 @@ def test_flags_param_parsed_as_yaml_scalar() -> None:
 def test_flags_param_without_equals_is_an_error() -> None:
     with pytest.raises(ConfigError, match=r"--param 'fast': must be of the form key=value"):
         config_from_args(_ns(param=["fast"]))
+
+
+def test_flags_param_calendar_date_value_stays_a_string() -> None:
+    """`--param fast=2024-02-30` has a date-shaped value that is not
+    even a valid calendar day (there is no Feb 30th). With plain
+    `yaml.safe_load` (the pre-R2 behavior) PyYAML's implicit timestamp
+    resolver still tries to build a `datetime.date` from it and raises a
+    raw `ValueError: day is out of range for month`, which escaped
+    `_parse_cli_param` entirely (architect's probe table, round 2).
+    `_parse_cli_param` now parses with `yaml.load(raw, Loader=
+    _ConfigLoader)` (R2) -- the same loader `load_config` uses for files
+    -- so the implicit timestamp resolver never runs and the value stays
+    the plain string `\"2024-02-30\"`, exactly like `params: {fast:
+    2024-02-30}` in a config file would (YAML/flags parity, §3.10). No
+    `ConfigError` is raised: `config.py` does not validate algorithm
+    param *values* (that is deferred to the algorithm itself, per T15),
+    only that the raw scalar form is one of `None | bool | int | float
+    | str`.
+
+    Kills mutant: `_parse_cli_param` parsing with plain `yaml.safe_load`
+    (R2 reverted) -- that raises a bare `ValueError` instead of
+    returning the string, so this test's `config_from_args` call would
+    raise instead of succeeding.
+    """
+    cfg = config_from_args(_ns(param=["fast=2024-02-30"]))
+    assert cfg.algorithms[0].params["fast"] == "2024-02-30"
+    assert isinstance(cfg.algorithms[0].params["fast"], str)
+
+
+def test_flags_param_int_tag_bad_value_is_config_error() -> None:
+    """`--param fast=!!int abc` raises a raw `ValueError` from PyYAML's
+    int constructor unless `_parse_cli_param` catches it. Kills the R2
+    `(yaml.YAMLError, ValueError, TypeError, RecursionError)` catch
+    added to `_parse_cli_param`.
+    """
+    with pytest.raises(ConfigError, match=r"--param 'fast=!!int abc': "):
+        config_from_args(_ns(param=["fast=!!int abc"]))
+
+
+def test_flags_param_5000_digit_integer_is_config_error() -> None:
+    """A 5000-digit `--param` integer exceeds Python's int-string
+    conversion length limit, raising a raw `ValueError` from inside
+    `yaml.load`. Kills the same R2 `ValueError` catch in
+    `_parse_cli_param` via a different trigger (overflow, not a bad
+    tag).
+    """
+    digits = "9" * 5000
+    with pytest.raises(ConfigError, match=re.escape(f"--param 'fast={digits}': ")):
+        config_from_args(_ns(param=[f"fast={digits}"]))
+
+
+def test_flags_param_set_tag_is_rejected_as_not_a_scalar() -> None:
+    """`--param fast=!!set {a}` parses to a Python `set`, which is not
+    one of the §3.10 YAML scalar types (`None | bool | int | float |
+    str`). Kills mutant: the R2 scalar check reverted to only rejecting
+    `list | dict` (the pre-fix check), which lets a `set` (and `bytes`
+    from `!!binary`) through unrejected.
+    """
+    with pytest.raises(
+        ConfigError, match=r"--param 'fast=!!set \{a\}': value must be a scalar, got set"
+    ):
+        config_from_args(_ns(param=["fast=!!set {a}"]))
+
+
+def test_flags_param_date_value_stays_a_string_like_the_file_form() -> None:
+    """`--param start=2024-01-05` must give the plain string
+    `\"2024-01-05\"`, exactly like the same value written in a config
+    file would (YAML/flags parity, §3.10). Kills mutant: `_parse_cli_param`
+    parsing with plain `yaml.safe_load` (or any loader that keeps the
+    implicit timestamp resolver), which would instead construct a
+    `datetime.date(2024, 1, 5)` object here.
+    """
+    cfg = config_from_args(_ns(param=["start=2024-01-05"]))
+    assert cfg.algorithms[0].params["start"] == "2024-01-05"
+    assert isinstance(cfg.algorithms[0].params["start"], str)
 
 
 # ---------------------------------------------------------------------------
