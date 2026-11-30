@@ -1,5 +1,21 @@
 # TEST_REPORT: T10 — OANDA client
 
+> **Correction round 1 note (card t_3a9eb401):** this report documents
+> verification of the **pre-correction** head `89c2b18...`, which the
+> architect found two blocking defects in (B1: a CRLF/space-suffixed
+> token could leak through a real transport error; B2: the request-time
+> guard did not constrain the account-ID slot and never checked the
+> *built* request). Both are fixed on top of this head; see
+> `docs/tasks/t_3a9eb401/TEST_HANDOFF.md` for the round-1 developer
+> handoff and expected test counts (**410 passed**, up from 368). The
+> claim below that the token never leaks "even when the OANDA error body
+> itself contains it" (line 116, caption on `test_exception_messages_
+> never_show_the_token`) was **true only for 401**, not for the other
+> statuses that forward the body - this has been corrected by R4. The
+> tester re-verifies every item in this report against the new head as
+> part of the round-1 review; treat everything below this note as a
+> historical record of the first round, not as current fact.
+
 Card: t_4c99d2a4. PR: https://github.com/jwiens-agent/fx-backtester/pull/6
 (draft). Verified branch `feat/t10-oanda-client`, developer head
 `e7a373c2867ecf6deded8eeb135368f7892882c9`, plus this tester's added test
