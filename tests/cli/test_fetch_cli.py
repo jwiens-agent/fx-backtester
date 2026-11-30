@@ -1,0 +1,256 @@
+"""Tests for fxbt.commands.fetch / the `fxbt fetch` CLI (docs/PLAN.md §3.11, T12)."""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+from datetime import UTC, datetime
+
+import httpx
+import pytest
+
+from fxbt.commands import fetch as fetch_cmd
+
+CANARY_TOKEN = "fxbt-test-CANARY-0123456789abcdef"
+
+
+def _mk_candle(time_s: int, o: float, h: float, low: float, c: float, volume=100, complete=True):
+    t = datetime.fromtimestamp(time_s, tz=UTC)
+    iso = t.strftime("%Y-%m-%dT%H:%M:%S.000000000Z")
+    return {
+        "complete": complete,
+        "volume": volume,
+        "time": iso,
+        "mid": {"o": f"{o:.5f}", "h": f"{h:.5f}", "l": f"{low:.5f}", "c": f"{c:.5f}"},
+    }
+
+
+def _success_handler(request: httpx.Request) -> httpx.Response:
+    path = request.url.path
+    if path == "/v3/accounts":
+        return httpx.Response(200, json={"accounts": [{"id": "001-002-0030-001"}]})
+    if path.endswith("/instruments"):
+        return httpx.Response(200, json={"instruments": [{"name": "EUR_USD", "pipLocation": -4}]})
+    candles = [
+        _mk_candle(
+            i * 3600,
+            1.1 + i * 0.0001,
+            1.1 + i * 0.0001 + 0.0002,
+            1.1 + i * 0.0001 - 0.0002,
+            1.1 + i * 0.0001 + 0.00005,
+        )
+        for i in range(5)
+    ]
+    return httpx.Response(200, json={"candles": candles})
+
+
+@pytest.fixture(autouse=True)
+def _no_dotenv_token(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+    """Keep every test's token/account-id resolution isolated to its own env."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("OANDA_API_TOKEN", raising=False)
+    monkeypatch.delenv("OANDA_ACCOUNT_ID", raising=False)
+    monkeypatch.delenv("OANDA_API_URL", raising=False)
+    monkeypatch.delenv("FXBT_CACHE_DIR", raising=False)
+
+
+def test_fetch_prints_a_summary_line_with_an_injected_transport(
+    monkeypatch: pytest.MonkeyPatch, tmp_path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("OANDA_API_TOKEN", CANARY_TOKEN)
+    cache_dir = tmp_path / "cache"
+    rc = fetch_cmd.main(
+        [
+            "-i",
+            "EUR_USD",
+            "-g",
+            "H1",
+            "--from",
+            "1970-01-01",
+            "--to",
+            "1970-01-01T06:00:00Z",
+            "--cache-dir",
+            str(cache_dir),
+        ],
+        transport=httpx.MockTransport(_success_handler),
+    )
+    assert rc == 0
+    out = capsys.readouterr().out
+    assert "EUR_USD H1:" in out
+    assert "page(s)" in out
+    assert "new candle(s)" in out
+    assert "covered" in out
+
+
+def test_missing_token_exits_2_with_no_request(
+    monkeypatch: pytest.MonkeyPatch, tmp_path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:  # pragma: no cover
+        raise AssertionError("no request should ever be sent")
+
+    rc = fetch_cmd.main(
+        ["-i", "EUR_USD", "-g", "H1", "--from", "1970-01-01", "--cache-dir", str(tmp_path)],
+        transport=httpx.MockTransport(handler),
+    )
+    assert rc == 2
+    err = capsys.readouterr().err
+    assert "OANDA_API_TOKEN" in err
+
+
+def test_bad_instrument_exits_2_before_any_request(
+    monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    monkeypatch.setenv("OANDA_API_TOKEN", CANARY_TOKEN)
+
+    def handler(request: httpx.Request) -> httpx.Response:  # pragma: no cover
+        raise AssertionError("no request should ever be sent")
+
+    rc = fetch_cmd.main(
+        ["-i", "not-valid", "-g", "H1", "--from", "1970-01-01", "--cache-dir", str(tmp_path)],
+        transport=httpx.MockTransport(handler),
+    )
+    assert rc == 2
+
+
+def test_bad_granularity_exits_2_before_any_request(
+    monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    monkeypatch.setenv("OANDA_API_TOKEN", CANARY_TOKEN)
+
+    def handler(request: httpx.Request) -> httpx.Response:  # pragma: no cover
+        raise AssertionError("no request should ever be sent")
+
+    rc = fetch_cmd.main(
+        ["-i", "EUR_USD", "-g", "BOGUS", "--from", "1970-01-01", "--cache-dir", str(tmp_path)],
+        transport=httpx.MockTransport(handler),
+    )
+    assert rc == 2
+
+
+def test_missing_required_flags_is_a_usage_error(capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit) as excinfo:
+        fetch_cmd.main([])
+    assert excinfo.value.code == 2
+
+
+def test_config_flag_is_not_yet_implemented(
+    monkeypatch: pytest.MonkeyPatch, tmp_path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    rc = fetch_cmd.main(["--config", str(tmp_path / "cfg.yaml")])
+    assert rc == 2
+    err = capsys.readouterr().err
+    assert "not implemented" in err
+
+
+def test_config_combined_with_flags_is_a_usage_error() -> None:
+    with pytest.raises(SystemExit) as excinfo:
+        fetch_cmd.main(["--config", "x.yaml", "-i", "EUR_USD"])
+    assert excinfo.value.code == 2
+
+
+def test_cache_is_reused_across_two_cli_invocations(
+    monkeypatch: pytest.MonkeyPatch, tmp_path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("OANDA_API_TOKEN", CANARY_TOKEN)
+    cache_dir = tmp_path / "cache"
+    args = [
+        "-i",
+        "EUR_USD",
+        "-g",
+        "H1",
+        "--from",
+        "1970-01-01",
+        "--to",
+        "1970-01-01T05:00:00Z",
+        "--cache-dir",
+        str(cache_dir),
+    ]
+    rc1 = fetch_cmd.main(args, transport=httpx.MockTransport(_success_handler))
+    assert rc1 == 0
+    capsys.readouterr()
+
+    def failing_handler(request: httpx.Request) -> httpx.Response:  # pragma: no cover
+        raise AssertionError("no request should ever be sent on a fully cached fetch")
+
+    rc2 = fetch_cmd.main(args, transport=httpx.MockTransport(failing_handler))
+    assert rc2 == 0
+    out = capsys.readouterr().out
+    assert "already covered" in out
+
+
+# ---------------------------------------------------------------------------
+# Subprocess checks (architect note (c): no mocked transport is possible
+# through a separate process, so these only exercise paths that make no
+# network call at all - the live-host refusal happens before any request).
+# ---------------------------------------------------------------------------
+
+
+def _run_subprocess(
+    args: list[str], env: dict[str, str], cwd, *, unset: tuple[str, ...] = ()
+) -> subprocess.CompletedProcess:
+    full_env = dict(os.environ)
+    for key in unset:
+        full_env.pop(key, None)
+    full_env.update(env)
+    return subprocess.run(
+        [sys.executable, "-m", "fxbt", "fetch", *args],
+        capture_output=True,
+        text=True,
+        check=False,
+        cwd=cwd,
+        env=full_env,
+    )
+
+
+def test_live_host_via_env_var_exits_2_via_subprocess(tmp_path) -> None:
+    result = _run_subprocess(
+        ["-i", "EUR_USD", "-g", "H1", "--from", "1970-01-01", "--cache-dir", str(tmp_path)],
+        env={
+            "OANDA_API_TOKEN": CANARY_TOKEN,
+            "OANDA_API_URL": "https://api-fxtrade.oanda.com",
+        },
+        cwd=tmp_path,
+    )
+    assert result.returncode == 2
+    assert "live host" in result.stderr
+    # No cache files were ever written, and the host guard fires before
+    # any network attempt, so the canary never has a chance to leak.
+    assert CANARY_TOKEN not in result.stdout
+    assert CANARY_TOKEN not in result.stderr
+    assert not (tmp_path / "oanda").exists()
+
+
+def test_canary_token_never_leaks_at_verbose_logging_via_subprocess(tmp_path) -> None:
+    """R3/AC3 canary check at -v: the token never reaches stdout, stderr or disk.
+
+    Exercises the live-host-refusal path (the only path a subprocess test
+    can safely drive without a real network call, per architect note (c))
+    with -v, so DEBUG-level logging is active, and scans everything the
+    process produced plus the (nonexistent) cache tree for the canary.
+    """
+    result = _run_subprocess(
+        ["-i", "EUR_USD", "-g", "H1", "--from", "1970-01-01", "-v", "--cache-dir", str(tmp_path)],
+        env={
+            "OANDA_API_TOKEN": CANARY_TOKEN,
+            "OANDA_API_URL": "https://api-fxtrade.oanda.com",
+        },
+        cwd=tmp_path,
+    )
+    assert result.returncode == 2
+    assert CANARY_TOKEN not in result.stdout
+    assert CANARY_TOKEN not in result.stderr
+    for path in tmp_path.rglob("*"):
+        if path.is_file():
+            assert CANARY_TOKEN.encode() not in path.read_bytes()
+
+
+def test_missing_token_via_subprocess_exits_2(tmp_path) -> None:
+    result = _run_subprocess(
+        ["-i", "EUR_USD", "-g", "H1", "--from", "1970-01-01", "--cache-dir", str(tmp_path)],
+        env={},
+        cwd=tmp_path,
+        unset=("OANDA_API_TOKEN", "OANDA_ACCOUNT_ID"),
+    )
+    assert result.returncode == 2
+    assert "OANDA_API_TOKEN" in result.stderr
