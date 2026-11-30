@@ -20,7 +20,7 @@ python3 -m venv .venv
 ```
 
 Expected: `ruff check` reports "All checks passed!", `ruff format --check` reports every
-file already formatted, and `pytest -q` reports **694 passed** (no failures, no skips).
+file already formatted, and `pytest -q` reports **702 passed** (no failures, no skips).
 
 ## What changed in this round
 
@@ -48,7 +48,7 @@ Run just this round's tests with:
 .venv/bin/pytest tests/oanda/test_fetcher.py tests/cli/test_fetch_cli.py -v
 ```
 
-Expected: **34 passed** (20 in `test_fetcher.py`, 14 in `test_fetch_cli.py`).
+Expected: **36 passed** (21 in `test_fetcher.py`, 15 in `test_fetch_cli.py`).
 
 | # | Test | Input | Expected result | Fix/AC covered |
 |---|---|---|---|---|
@@ -64,7 +64,7 @@ Expected: **34 passed** (20 in `test_fetcher.py`, 14 in `test_fetch_cli.py`).
 Also run, to confirm nothing else regressed:
 
 ```
-.venv/bin/pytest -q          # 694 passed
+.venv/bin/pytest -q          # 702 passed
 ```
 
 ## Mutation checks performed by the developer (not part of the automated suite)

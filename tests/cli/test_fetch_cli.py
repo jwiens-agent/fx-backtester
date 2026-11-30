@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import httpx
 import pytest
@@ -81,6 +81,57 @@ def test_fetch_prints_a_summary_line_with_an_injected_transport(
     assert "page(s)" in out
     assert "new candle(s)" in out
     assert "covered" in out
+
+
+def test_fetch_from_inside_the_forming_candle_exits_0_with_no_traceback(
+    monkeypatch: pytest.MonkeyPatch, tmp_path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """R-1: `--from` inside the still-forming (incomplete) H1 candle, via
+    the real CLI entry point and the real clock, must not crash.
+
+    Before the fix, `fetch_candles` recorded a coverage end earlier than
+    `start` whenever the only candle OANDA returned for `includeFirst=true`
+    was the incomplete one covering `from`. `fetch()` then passed that to
+    `cache.store`, which raised `ValueError`, and `commands/fetch.py` (which
+    only catches `OandaError`/`PaginationError`, by design: no broad
+    `ValueError` catch) let it propagate as an uncaught traceback (exit 1).
+    """
+    monkeypatch.setenv("OANDA_API_TOKEN", CANARY_TOKEN)
+    now_dt = datetime.now(UTC)
+    hour_start = now_dt.replace(minute=0, second=0, microsecond=0)
+    # Strictly inside the current, still-forming hour candle.
+    start_dt = max(hour_start, now_dt - timedelta(seconds=5))
+    start_s = int(hour_start.timestamp())
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path == "/v3/accounts":
+            return httpx.Response(200, json={"accounts": [{"id": "001-002-0030-001"}]})
+        if path.endswith("/instruments"):
+            return httpx.Response(
+                200, json={"instruments": [{"name": "EUR_USD", "pipLocation": -4}]}
+            )
+        # Only the candle covering `from`: the current, incomplete hour.
+        candles = [_mk_candle(start_s, 1.2, 1.2002, 1.1998, 1.2001, complete=False)]
+        return httpx.Response(200, json={"candles": candles})
+
+    rc = fetch_cmd.main(
+        [
+            "-i",
+            "EUR_USD",
+            "-g",
+            "H1",
+            "--from",
+            start_dt.strftime("%Y-%m-%dT%H:%M:%S.000000000Z"),
+            "--cache-dir",
+            str(tmp_path),
+        ],
+        transport=httpx.MockTransport(handler),
+    )
+    captured = capsys.readouterr()
+    assert "Traceback" not in captured.err
+    assert rc == 0
+    assert "0 new candle(s)" in captured.out
 
 
 def test_missing_token_exits_2_with_no_request(
@@ -198,6 +249,40 @@ def test_future_from_exits_2_with_no_traceback_and_no_requests(
     captured = capsys.readouterr()
     assert "Traceback" not in captured.err
     assert "--from" in captured.err
+    assert transport.request_count == 0
+
+
+def test_from_and_to_both_in_the_future_exits_2_with_no_requests(
+    monkeypatch: pytest.MonkeyPatch, tmp_path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """B1/N-3: `--from` and `--to` both in the future. `effective_end =
+    min(end, now)` must clamp `--to` down to `now`, so this is still
+    `start >= effective_end` (a usage error, exit 2), even though
+    `start < end` on their own. Without the `min(end, now)` clamp, this
+    would reach `fetch()`, which raises an uncaught `ValueError` for a
+    fully-future range."""
+    monkeypatch.setenv("OANDA_API_TOKEN", CANARY_TOKEN)
+    transport = _CountingTransport()
+    rc = fetch_cmd.main(
+        [
+            "-i",
+            "EUR_USD",
+            "-g",
+            "H1",
+            "--from",
+            "2099-01-01",
+            "--to",
+            "2099-02-01",
+            "--cache-dir",
+            str(tmp_path),
+        ],
+        transport=transport,
+    )
+    assert rc == 2
+    captured = capsys.readouterr()
+    assert "Traceback" not in captured.err
+    assert "--from" in captured.err
+    assert "--to" in captured.err
     assert transport.request_count == 0
 
 

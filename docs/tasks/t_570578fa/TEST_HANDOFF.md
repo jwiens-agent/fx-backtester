@@ -17,7 +17,7 @@ python3 -m venv .venv
 ```
 
 Expected: `ruff check` reports "All checks passed!", `ruff format --check` reports every
-file already formatted, and `pytest -q` reports **694 passed** (no failures, no skips).
+file already formatted, and `pytest -q` reports **702 passed** (no failures, no skips).
 
 ## What T12 adds
 
@@ -34,7 +34,7 @@ Run just this task's new tests with:
 .venv/bin/pytest tests/oanda/test_fetcher.py tests/cli/test_fetch_cli.py -v
 ```
 
-Expected: **34 passed** (20 in `test_fetcher.py`, 14 in `test_fetch_cli.py`).
+Expected: **36 passed** (21 in `test_fetcher.py`, 15 in `test_fetch_cli.py`).
 
 > **Updated in correction round 1 (card t_e7e93321):** three real defects (B1, B2, B3) and
 > three vacuous/untested acceptance items (T1, T2, T3) from the architect's decision on PR #10
@@ -66,7 +66,7 @@ Expected: **34 passed** (20 in `test_fetcher.py`, 14 in `test_fetch_cli.py`).
 Also run, to confirm nothing else regressed:
 
 ```
-.venv/bin/pytest -q          # 694 passed
+.venv/bin/pytest -q          # 702 passed
 ```
 
 ## Edge cases and failure paths explicitly checked

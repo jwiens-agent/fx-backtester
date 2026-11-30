@@ -224,7 +224,7 @@ def fetch_candles(
             volumes.append(int(raw_candle.get("volume", 0)))
 
         if incomplete_seen_at is not None:
-            coverage_end_s = min(coverage_end_s, incomplete_seen_at)
+            coverage_end_s = max(start_s, min(coverage_end_s, incomplete_seen_at))
 
         page_size = len(page_candles)
         include_first = False

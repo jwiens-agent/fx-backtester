@@ -34,7 +34,7 @@ python3 -m venv .venv
 .venv/bin/pytest -q
 ```
 
-You should see `694 passed`. Everything here still runs entirely offline — no real OANDA
+You should see `702 passed`. Everything here still runs entirely offline — no real OANDA
 account or token is touched by the automated tests.
 
 ## Step-by-step manual checks
@@ -78,7 +78,7 @@ account or token is touched by the automated tests.
    (B2), the two zero-request tests (B3), and the fetch()-level incomplete-candle test (T3).
 4. `tests/cli/test_fetch_cli.py` — the two new B1 tests, using a transport that counts every
    request it would have sent and asserts the count stays zero.
-5. `docs/tasks/t_570578fa/OWNER_GUIDE.md` and `TEST_HANDOFF.md` — updated counts (`694
+5. `docs/tasks/t_570578fa/OWNER_GUIDE.md` and `TEST_HANDOFF.md` — updated counts (`702
    passed` instead of `688`) and the corrected "about 120 candles" instead of "168" for a
    sample EUR_USD H1 week (168 counted a full weekend; FX markets are closed then).
 

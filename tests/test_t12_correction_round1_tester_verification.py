@@ -219,21 +219,31 @@ def test_fetch_of_daily_candles_cache_not_corrupted_after_covering_candle(tmp_pa
     assert len(loaded) == 2
     assert all(int(t) >= start_s for t in loaded.time.astype("int64").tolist())
 
-    class _FailIfCalled:
-        def get_json(self, path, params=None):  # pragma: no cover
-            raise AssertionError(f"unexpected request to {path}")
+    class _RecordsCallsForThisCheck:
+        """Records every call instead of raising: the instrument-info
+        lookup's catch-all swallows exceptions, so a raising client would
+        make this check vacuous for the lookup half of the claim."""
 
+        def __init__(self) -> None:
+            self.calls: list[str] = []
+
+        def get_json(self, path, params=None):
+            self.calls.append(path)
+            return {"candles": []}
+
+    recorder = _RecordsCallsForThisCheck()
     second = fetch(
         "EUR_USD",
         "D",
         start_s,
         end_s,
         cache_dir=tmp_path,
-        client=_FailIfCalled(),
+        client=recorder,
         clock=lambda: end_s + 10**6,
     )
     assert second.pages == 0
     assert second.new_candles == 0
+    assert recorder.calls == []
 
 
 # ---------------------------------------------------------------------------
@@ -259,8 +269,9 @@ class _RecordsAnyCall:
 def test_second_fully_covered_fetch_makes_literally_no_calls_after_lookup_failure(tmp_path):
     """B3, independent check: after a first fetch whose instrument-info
     lookup fails, a second, fully covered fetch must not call the client
-    at all -- not even once -- using a client that raises on any call
-    instead of merely recording calls."""
+    at all -- not even once -- using a client that records every call it
+    receives (a raising client would make this vacuous, since the
+    instrument-info lookup's catch-all swallows any exception it raises)."""
     rows = [
         (i * 3600, 1.1 + i * 1e-5, 1.1002 + i * 1e-5, 1.0998 + i * 1e-5, 1.1001 + i * 1e-5)
         for i in range(15)

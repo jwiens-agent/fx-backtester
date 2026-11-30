@@ -191,7 +191,7 @@ def test_candles_at_or_after_to_are_dropped():
     assert int(result.candles.time[-1].astype("int64")) < to_s
 
 
-def test_candles_before_start_are_dropped_and_coverage_clamps_to_now():
+def test_clock_clamp_drops_candles_at_or_after_now():
     """T2: clamping `to` to the clock, and dropping candles at/after it.
 
     Every other test uses `clock=lambda: 10**9`, far in the future, so the
@@ -472,6 +472,73 @@ def test_fetch_records_coverage_ending_at_an_incomplete_last_candle_then_retries
     assert server.requests
     assert server.requests[0]["includeFirst"] == "true"
     assert _parse_rfc3339(server.requests[0]["from"]) == incomplete_time
+
+
+def test_fetch_from_inside_the_forming_candle_does_not_raise_and_covers_nothing(tmp_path):
+    """R-1: `from` strictly inside the still-forming (incomplete) candle.
+
+    H1, `start`=10:30Z, clock=10:45Z, and the server's *only* candle is the
+    incomplete one covering `from`, at 10:00Z (OANDA's `includeFirst`
+    semantics: the candle covering `from`, which starts before it). Before
+    the fix, `coverage_end_s = min(coverage_end_s, incomplete_seen_at)` set
+    the recorded coverage end to 10:00Z, strictly before `start` (10:30Z),
+    and `fetch()`'s call to `cache.store` raised `ValueError: store: covered
+    end must not be before covered start`. Reverting the `max(start_s, ...)`
+    clamp on fetcher.py's `coverage_end_s` line must make this test fail
+    (either by the `ValueError` propagating, or by the coverage/from
+    assertions below).
+    """
+    hour = 3600
+    start_s = 10 * hour + 1800  # 10:30:00Z
+    clock_s = 10 * hour + 2700  # 10:45:00Z
+    incomplete_time = 10 * hour  # 10:00:00Z: covers `start`, not aligned to it
+
+    class CoveringIncompleteServer(CoveringFirstServer):
+        def get_json(self, path, params=None):
+            body = super().get_json(path, params)
+            for c in body["candles"]:
+                if _parse_rfc3339(c["time"]) == incomplete_time:
+                    c["complete"] = False
+            return body
+
+    rows = [(incomplete_time, 1.2, 1.2002, 1.1998, 1.2001)]
+    server = CoveringIncompleteServer(rows)
+
+    result = fetch(
+        "EUR_USD",
+        "H1",
+        start_s,
+        cache_dir=tmp_path,
+        client=server,
+        clock=lambda: clock_s,
+    )
+
+    # No exception; nothing new was cached.
+    assert result.new_candles == 0
+
+    # Coverage end is clamped up to `start`, not left at the incomplete
+    # candle's (earlier) time: the whole [start, clock) range is still
+    # reported missing.
+    from fxbt.cache import missing_intervals
+
+    gaps = missing_intervals(tmp_path, "EUR_USD", "H1", start_s, clock_s)
+    assert gaps == [(np.datetime64(start_s, "s"), np.datetime64(clock_s, "s"))]
+
+    # A follow-up fetch re-requests from exactly `start` (not from the
+    # incomplete candle's earlier time, and not an empty, already-covered
+    # request).
+    server.requests.clear()
+    fetch(
+        "EUR_USD",
+        "H1",
+        start_s,
+        cache_dir=tmp_path,
+        client=server,
+        clock=lambda: clock_s + hour,
+    )
+    assert server.requests
+    assert server.requests[0]["includeFirst"] == "true"
+    assert _parse_rfc3339(server.requests[0]["from"]) == start_s
 
 
 def test_fetch_of_an_extended_range_fetches_only_the_new_part(tmp_path):

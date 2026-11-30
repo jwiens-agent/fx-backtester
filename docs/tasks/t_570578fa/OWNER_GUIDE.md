@@ -23,7 +23,7 @@ python3 -m venv .venv
 .venv/bin/pytest -q
 ```
 
-You should see `694 passed`. Everything in this card runs entirely offline in automated
+You should see `702 passed`. Everything in this card runs entirely offline in automated
 tests — no real OANDA account or token is used anywhere in the test suite.
 
 To actually exercise it with your own real OANDA **demo** token (optional, not required for
@@ -37,8 +37,11 @@ export OANDA_API_TOKEN=<your demo token>
 You should see one line like:
 
 ```
-EUR_USD H1: 1 page(s), about 120 new candle(s), covered [2024-01-01T00:00:00Z, 2024-01-08T00:00:00Z)
+EUR_USD H1: 1 page(s), 120 new candle(s), covered [2024-01-01T00:00:00Z, 2024-01-08T00:00:00Z)
 ```
+
+(The exact candle count depends on market hours; FX is closed over the weekend, so a
+full week of H1 candles is around 120, not the 168 you'd get from 24x7.)
 
 Run the exact same command again — it should print:
 
