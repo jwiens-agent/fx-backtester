@@ -40,14 +40,14 @@ rsi_reversion  builtin  period=14, oversold=30, overbought=70, midline=50  Long 
 Run it against synthetic data (no network, no token needed):
 
 ```
-fxbt run --algo rsi_reversion --instrument EUR_USD --granularity H1 \
-  --from 2024-01-01 --to 2024-03-01 --source synthetic --out /tmp/t16-run
+fxbt run --algo rsi_reversion -i EUR_USD -g H1 \
+  --from 2024-01-01 --to 2024-03-01 --synthetic --out /tmp/t16-run
 ```
 
-(exact flag names may differ slightly — `fxbt run --help` shows the current
-ones; this is the same shape of command the T15/T18 docs already use for
-`sma_cross`.) Open `/tmp/t16-run/.../report.html` in a browser: you should
-see a non-empty equity curve and at least one trade.
+(verified: produces a run with 18 trades and `run.json`/`trades.csv`/
+`equity.csv`/`report.html` under `/tmp/t16-run/runs/...`.) Open the
+`report.html` from that run directory in a browser: you should see a
+non-empty equity curve and at least one trade.
 
 ## Step-by-step manual checks
 
