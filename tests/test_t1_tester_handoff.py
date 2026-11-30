@@ -36,17 +36,15 @@ def test_module_version_matches_dunder() -> None:
     assert result.stdout.strip() == fxbt.__version__ == "0.1.0"
 
 
-def test_stub_commands_write_only_to_stderr_with_empty_stdout() -> None:
-    # "fetch" is implemented as of T12 and "list-algos" as of T13, so
-    # neither prints the stub message any more; "fetch" is still a
-    # usage error (exit 2) with nothing on stdout when given no
+def test_cli_commands_write_only_to_stderr_with_empty_stdout_on_bare_invocation() -> None:
+    # "fetch" is implemented as of T12, "list-algos" as of T13 and "run"
+    # as of T15, so none of them prints the stub message any more; each
+    # is a usage error (exit 2) with nothing on stdout when given no
     # arguments, which is the behavior this test actually checks.
     # "list-algos" takes no required arguments any more (it lists the
     # builtins), so it is checked separately in test_cli_list_algos.py
-    # instead of belonging in this stub-command loop. "run" remains
-    # stubbed.
-    still_stubbed = ("run",)
-    for subcommand in ("fetch", *still_stubbed):
+    # instead of belonging in this bare-invocation loop.
+    for subcommand in ("fetch", "run"):
         result = subprocess.run(
             [sys.executable, "-m", "fxbt", subcommand],
             capture_output=True,
@@ -55,8 +53,7 @@ def test_stub_commands_write_only_to_stderr_with_empty_stdout() -> None:
         )
         assert result.returncode == 2, subcommand
         assert result.stdout == "", f"{subcommand} must not write to stdout"
-        if subcommand in still_stubbed:
-            assert "not implemented yet" in result.stderr, subcommand
+        assert "not implemented" not in result.stderr, subcommand
 
 
 def test_no_subcommand_prints_usage_and_exits_2() -> None:
