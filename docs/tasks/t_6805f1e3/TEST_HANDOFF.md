@@ -2,7 +2,11 @@
 
 Repo: `/Users/jwiens/hermes-workspace/repos/fx-backtester`. Branch:
 `feat/t17-donchian`. PR: https://github.com/jwiens-agent/fx-backtester/pull/19.
-Final head: `373506b66dcd8ed4f501fa80c7f3d14de6887056`.
+Final head: `5004b10a2e9e373ede69ae6025fbf18c421a06c4`. (That commit
+only updates this document's own SHA references, carried over from
+`373506b66dcd8ed4f501fa80c7f3d14de6887056`, which is the SHA CI was
+actually run and confirmed green against below — a commit cannot name
+its own SHA, same as the previous round's TEST_REPORT.)
 
 This round fixes architect finding F1 (PR #19 review) on
 `src/fxbt/examples/donchian_atr.py`'s exit rule. The underlying
