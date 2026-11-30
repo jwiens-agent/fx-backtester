@@ -237,7 +237,9 @@ by reading every new/changed test in `tests/test_discovery.py` and
   `KeyboardInterrupt` is unaffected and still propagates. Added 4 tests to
   `tests/test_discovery.py`.
 
-**New head:** `ad9752d29ce9a4d0fbe61edc1b96ac17ac204766`.
+**New head:** `6eebb349aea1a909b9fc5c2e0cb164f331dea69a` (this TEST_REPORT.md
+update itself is the final commit on top of `ad9752d`, the commit where
+the code/test changes for R1-R4 landed; CI was verified green on both).
 
 **Counts on the new head:**
 ```
@@ -271,7 +273,8 @@ never committed):**
   under both the old and new code, confirming `KeyboardInterrupt` was
   never affected by either change. Reverted; suite green again.
 
-**CI on the new head** (`actions/runs?head_sha=ad9752d29ce9a4d0fbe61edc1b96ac17ac204766`):
+**CI on the new head** (`actions/runs?head_sha=6eebb349aea1a909b9fc5c2e0cb164f331dea69a`,
+and on `ad9752d29ce9a4d0fbe61edc1b96ac17ac204766` before it):
 all 4 jobs green — `lint`, `test (3.11)`, `test (3.13)`, `ci`.
 
 **Frozen files:** `git diff origin/main...HEAD --stat` still shows only

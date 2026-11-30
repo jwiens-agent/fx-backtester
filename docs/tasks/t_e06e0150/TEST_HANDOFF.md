@@ -1,7 +1,7 @@
 # TEST_HANDOFF — T13 correction round 1 (card t_e06e0150)
 
 Branch: `feat/t13-discovery`. Head after this round:
-`ad9752d29ce9a4d0fbe61edc1b96ac17ac204766` (verify with `git log -1`).
+`6eebb349aea1a909b9fc5c2e0cb164f331dea69a` (verify with `git log -1`).
 PR: https://github.com/jwiens-agent/fx-backtester/pull/13 (draft, base
 `main`). Architect decision implemented:
 https://github.com/jwiens-agent/fx-backtester/pull/13#issuecomment-7283799986
@@ -180,7 +180,7 @@ All in `tests/test_discovery.py` unless noted.
 5. Confirm CI is green on the exact head SHA for jobs `lint`,
    `test (3.11)`, `test (3.13)`, `ci`:
    ```
-   gh api "repos/jwiens-agent/fx-backtester/actions/runs?head_sha=ad9752d29ce9a4d0fbe61edc1b96ac17ac204766"
+   gh api "repos/jwiens-agent/fx-backtester/actions/runs?head_sha=6eebb349aea1a909b9fc5c2e0cb164f331dea69a"
    ```
 6. Confirm no frozen file was touched (see the `git diff` command in
    "What changed" above) — empty output expected.
