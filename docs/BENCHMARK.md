@@ -11,3 +11,4 @@ Each row is a real measured run; numbers are never hand-edited.
 | recorded (UTC) | machine | python | numpy | platform | candles | compute_signals (s) | backtest_signals (s) | compute_stats (s) | total (s) | budget (s) | pass |
 |---|---|---|---|---|---|---|---|---|---|---|---|
 | 2026-11-30T16:34:35Z | docker-sandbox | 3.13.18 | 2.5.5 | Linux-7.2.12-orbstack-00394-gbecdd6130068-aarch64-with-glibc2.41 | 1000000 | 0.0211 | 0.0014 | 0.0007 | 0.0232 | 5.0 | yes |
+| 2026-11-30T16:38:40Z | a886f53128e6-tester-review | 3.13.18 | 2.5.5 | Linux-7.2.12-orbstack-00394-gbecdd6130068-aarch64-with-glibc2.41 | 1000000 | 0.0487 | 0.0013 | 0.0006 | 0.0506 | 5.0 | yes |
