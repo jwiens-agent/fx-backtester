@@ -195,3 +195,88 @@ literally — the automated test now accepts either manifestation.
 Everything passes, every acceptance criterion is covered, CI is green on
 the exact final head SHA (`56580d10eb75a581e559ff784641c204b2bc1b28`):
 `lint`, `test (3.11)`, `test (3.13)`, `ci` all success. Approving.
+
+## Correction round 1 update (architect decision, PR #13, card t_e06e0150)
+
+The architect returned CHANGES on `56580d1` with two blockers (B1/B2, R1-R5
+in the decision comment). This update records what changed and the
+re-verification; the sections above are left as the original tester
+record and are now superseded by this one for current counts/head.
+
+**Offline-only confirmation (PLAN §7):** every test added or kept in this
+round makes no network call, needs no token, and needs no OANDA account
+ID. `tests/conftest.py`'s autouse fixture blocks real sockets in-process;
+the `spawn`/subprocess tests (`test_load_by_source_works_in_a_fresh_spawn_process`
+and friends) run a brand-new interpreter with no mocked transport
+available at all and still complete in well under the timeout, which is
+itself evidence no network call is attempted. No test reads an
+environment variable, a `.env` file, or any OANDA credential. Confirmed
+by reading every new/changed test in `tests/test_discovery.py` and
+`tests/test_t13_tester_handoff.py` in this round.
+
+**What changed:**
+- R1: `_is_algo_class` now uses the runtime's rule for "has on_candle"
+  (same as `fxbt.algorithm._has_own_on_candle`/`compute_signals`): a
+  callable `signals`, or a callable `on_candle` that is not the inherited
+  `Algorithm.on_candle` stub. Added 5 tests to `tests/test_discovery.py`
+  covering cases (a)-(e) from the decision.
+- R2: deleted `test_frozen_file_matches_origin_main` (×7 parametrized) and
+  its `_origin_main_available` helper from
+  `tests/test_t13_tester_handoff.py`.
+- R3: deleted `test_mutant_dropping_module_identity_check_is_caught`,
+  `test_mutant_dropping_duplicate_check_is_caught`, their
+  `_run_against_mutant` helper, and `_DISCOVERY_SRC` from the same file.
+  The manual mutation-sweep record above (the two numbered items under
+  "Manual mutation checks") remains the authoritative record of those
+  checks; they are no longer automated as permanent tests, per the
+  architect's decision.
+- R4: `discover()` now catches `SystemExit` raised while importing a user
+  file and records it as a `DiscoveryFileError` (`fxbt list-algos` exits
+  1, the other algorithms still list); an exception with an empty `str()`
+  is now reported as its type name instead of a blank message.
+  `KeyboardInterrupt` is unaffected and still propagates. Added 4 tests to
+  `tests/test_discovery.py`.
+
+**New head:** `ad9752d29ce9a4d0fbe61edc1b96ac17ac204766`.
+
+**Counts on the new head:**
+```
+.venv/bin/ruff check .            -> All checks passed!
+.venv/bin/ruff format --check .   -> 62 files already formatted
+.venv/bin/pytest -q               -> 913 passed, 0 failed, 0 skipped
+```
+913 is unchanged from the previous round's total (R2/R3 remove 9 tests
+from `tests/test_t13_tester_handoff.py` — the 7 frozen-file parametrize
+cases plus the 2 mutation tests, leaving 6 there — R1/R4 add 9 new tests
+to `tests/test_discovery.py`; 898 + 6 + 9 = 913).
+
+**Mutant-kill confirmation (R1 and R4, done by hand with `patch`/revert,
+never committed):**
+- Reverted `_is_algo_class` to the pre-R1 body (`callable(signals) or
+  callable(on_candle)`, no stub check): the three new R1 tests that
+  depend on the distinction
+  (`test_bare_algorithm_subclass_with_no_override_is_not_listed`,
+  `test_two_files_each_with_a_helper_base_do_not_collide`,
+  `test_every_discovered_class_is_runnable_via_compute_signals`) all
+  **failed** as expected (a bare `Base(Algorithm)` helper got listed and
+  then `compute_signals` raised `TypeError`). Reverted; suite green again.
+- Reverted the R4 `except SystemExit` branch and the `or
+  type(exc).__name__` fallback back to the pre-R4 single `except
+  Exception as exc: ... str(exc)`: `test_user_file_calling_sys_exit_is_reported_not_propagated`,
+  `test_user_file_calling_bare_sys_exit_is_reported` (uncaught `SystemExit`
+  propagated out of `discover()` instead of being recorded) and
+  `test_exception_with_empty_str_is_reported_as_type_name` (message `''`
+  instead of `'RuntimeError'`) all **failed** as expected.
+  `test_keyboard_interrupt_during_import_propagates` still **passed**
+  under both the old and new code, confirming `KeyboardInterrupt` was
+  never affected by either change. Reverted; suite green again.
+
+**CI on the new head** (`actions/runs?head_sha=ad9752d29ce9a4d0fbe61edc1b96ac17ac204766`):
+all 4 jobs green — `lint`, `test (3.11)`, `test (3.13)`, `ci`.
+
+**Frozen files:** `git diff origin/main...HEAD --stat` still shows only
+the T13 file set (plus the two docs files under `docs/tasks/t_e64c93d4/`
+and the two T1-era stub-assertion files); no frozen file changed.
+
+**Verdict (round 1):** all five required changes (R1-R5) implemented and
+tested; CI green on the exact new head. Ready for re-review.
