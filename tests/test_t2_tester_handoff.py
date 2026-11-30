@@ -116,13 +116,17 @@ def test_to_iso_accepts_int_epoch_seconds() -> None:
     assert to_iso(0) == "1970-01-01T00:00:00Z"
 
 
-def test_half_open_range_documented_in_granularity_module() -> None:
-    # Smoke check that the half-open convention from §3.1 is at least
-    # consistent: a range of exactly one step has exactly one candle's
-    # worth of difference.
-    start = parse_utc("2024-01-01")
-    end = parse_utc("2024-01-02")
-    assert int(end.astype("int64")) - int(start.astype("int64")) == GRANULARITY_SECONDS["D"]
+def test_half_open_range_excludes_end_and_last_candle_precedes_it() -> None:
+    # Real half-open check (replaces an earlier vacuous version that only
+    # checked a date arithmetic identity): synthetic_candles(start, end)
+    # must never emit a time >= end, and its last candle must be strictly
+    # before end, not equal to it.
+    start = "2024-01-01T00:00:00"
+    end = "2024-01-01T00:10:30"
+    c = synthetic_candles(start=start, end=end, granularity="M1")
+    end64 = parse_utc(end)
+    assert np.all(c.time < end64)
+    assert c.time[-1] < end64
 
 
 # ---------------------------------------------------------------------------

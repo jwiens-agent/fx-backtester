@@ -119,3 +119,34 @@ def test_to_iso_roundtrips_with_parse_utc() -> None:
 def test_to_iso_accepts_int_epoch_seconds() -> None:
     epoch = int(np.datetime64("1970-01-01T00:16:40", "s").astype("int64"))
     assert to_iso(epoch) == "1970-01-01T00:16:40Z"
+
+
+# ---------------------------------------------------------------------------
+# m6 (correction round 1): floor fractional seconds, reject NaT/bool.
+# ---------------------------------------------------------------------------
+
+
+def test_parse_utc_floors_fractional_seconds_after_the_epoch() -> None:
+    assert parse_utc("2024-01-01T00:00:00.9") == np.datetime64("2024-01-01T00:00:00", "s")
+
+
+def test_parse_utc_floors_fractional_seconds_before_the_epoch() -> None:
+    # int()/truncation-toward-zero would give 1970-01-01T00:00:00; floor
+    # must give the second before it, consistently with to_iso.
+    assert parse_utc("1969-12-31T23:59:59.5") == np.datetime64("1969-12-31T23:59:59", "s")
+
+
+def test_parse_utc_lowercase_z_suffix_accepted() -> None:
+    assert parse_utc("2024-01-01T12:00:00z") == np.datetime64("2024-01-01T12:00:00", "s")
+
+
+def test_to_iso_rejects_nat() -> None:
+    with pytest.raises(ValueError):
+        to_iso(np.datetime64("NaT", "s"))
+
+
+def test_to_iso_rejects_bool() -> None:
+    with pytest.raises(TypeError):
+        to_iso(True)
+    with pytest.raises(TypeError):
+        to_iso(False)

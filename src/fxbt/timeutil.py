@@ -5,6 +5,7 @@ Times are UTC `datetime64[s]`. Every range is half-open: `[from, to)`.
 
 from __future__ import annotations
 
+import math
 from datetime import UTC, date, datetime
 
 import numpy as np
@@ -57,10 +58,14 @@ def parse_utc(value: str | date | datetime) -> np.datetime64:
     - a naive `datetime` (treated as UTC)
     - an aware `datetime` (converted to UTC)
     - a string: "YYYY-MM-DD", an ISO datetime, or an ISO datetime with an
-      offset (e.g. "2024-01-01T00:00:00+02:00" or with a "Z" suffix).
+      offset (e.g. "2024-01-01T00:00:00+02:00" or with a "Z"/"z" suffix).
 
     Naive values are treated as UTC; this is documented behavior, not an
     assumption the caller has to guess at.
+
+    Fractional seconds are floored (not rounded or truncated toward
+    zero), including for instants before 1970-01-01, consistently with
+    `to_iso`.
     """
     if isinstance(value, datetime):
         dt = value
@@ -82,15 +87,28 @@ def parse_utc(value: str | date | datetime) -> np.datetime64:
     else:
         dt = dt.astimezone(UTC)
 
-    epoch_s = int(dt.timestamp())
+    # Floor (not `int(...)`, which truncates toward zero and would round
+    # pre-epoch fractional seconds the wrong way).
+    epoch_s = math.floor(dt.timestamp())
     return np.datetime64(epoch_s, "s")
 
 
 def to_iso(t: np.datetime64 | int | np.integer) -> str:
-    """Format a UTC time as "YYYY-MM-DDTHH:MM:SSZ"."""
+    """Format a UTC time as "YYYY-MM-DDTHH:MM:SSZ".
+
+    Raises TypeError for a bool (bool is not an accepted time type, even
+    though it is technically an int subclass) or any other unsupported
+    type, and ValueError for `NaT`.
+    """
+    if isinstance(t, bool):
+        raise TypeError("to_iso does not accept bool")
     if isinstance(t, int | np.integer):
         dt64 = np.datetime64(int(t), "s")
+    elif isinstance(t, np.datetime64):
+        if np.isnat(t):
+            raise ValueError("to_iso does not accept NaT")
+        dt64 = t.astype("datetime64[s]")
     else:
-        dt64 = np.datetime64(t, "s")
+        raise TypeError(f"cannot format value of type {type(t).__name__} as ISO 8601")
     dt = datetime.fromtimestamp(int(dt64.astype("int64")), tz=UTC)
     return dt.strftime("%Y-%m-%dT%H:%M:%SZ")

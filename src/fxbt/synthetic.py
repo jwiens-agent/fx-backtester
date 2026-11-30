@@ -9,10 +9,15 @@ import numpy as np
 from fxbt.candles import Candles
 from fxbt.timeutil import granularity_seconds, parse_utc
 
-_DEFAULT_SIGMA = 0.0006
+# Annualized volatility target for the log-return random walk. Chosen so
+# that even over a very long synthetic series (e.g. 1,000,000 M1 candles,
+# roughly two years of continuous trading) the price stays within a
+# realistic band of the start price rather than wandering by orders of
+# magnitude. sigma for a single candle is then derived from this and the
+# granularity's step size: sigma = ANNUAL_VOL * sqrt(step_s / seconds_per_year).
+_ANNUAL_VOL = 0.08
+_SECONDS_PER_YEAR = 365 * 24 * 60 * 60
 _REGIME_LEN = 300
-_DRIFT_SCALE = 0.00025
-_WICK_SCALE = 0.00045
 _VOLUME_BASELINE = 1000.0
 _VOLUME_NOISE = 0.15
 _SPIKE_BASE_PROB = 0.03
@@ -41,11 +46,17 @@ def synthetic_candles(
     Exactly one of `n` (candle count) or `end` (exclusive end time) must be
     given. Prices follow a seeded random walk in log space with slowly
     changing drift regimes, so trend and mean-reversion algorithms both
-    find something to trade. Volume is a positive baseline series with
-    occasional spikes that are more likely on large-range candles.
+    find something to trade. The per-candle volatility is scaled to the
+    granularity from an annualized target (~8%), so the price stays in a
+    realistic band even over very long series. Volume is a positive
+    baseline series with occasional spikes that are more likely on
+    large-range candles.
     """
     if (n is None) == (end is None):
         raise ValueError("exactly one of n or end must be given")
+
+    if n is not None and (isinstance(n, bool) or not isinstance(n, int)):
+        raise TypeError(f"n must be an int, got {type(n).__name__}")
 
     step_s = granularity_seconds(granularity)
     start_epoch = int(parse_utc(start).astype("int64"))
@@ -60,6 +71,12 @@ def synthetic_candles(
 
     if start_price is None:
         start_price = _default_start_price(instrument)
+    else:
+        if isinstance(start_price, bool) or not isinstance(start_price, int | float):
+            raise ValueError("start_price must be a finite number greater than 0")
+        start_price = float(start_price)
+        if not np.isfinite(start_price) or start_price <= 0:
+            raise ValueError("start_price must be a finite number greater than 0")
 
     rng = np.random.default_rng(seed)
 
@@ -67,15 +84,25 @@ def synthetic_candles(
         step_s, "s"
     )
 
+    # Per-candle log-return sigma, scaled from the annualized volatility
+    # target so slower granularities (H1, D, ...) get proportionally
+    # larger per-candle moves without the cumulative series exploding.
+    sigma = _ANNUAL_VOL * np.sqrt(step_s / _SECONDS_PER_YEAR)
+    # Regime drift is sized so that the cumulative drift over one regime
+    # is about the same order of magnitude as the cumulative noise over
+    # that regime, giving both trending and mean-reverting stretches
+    # without either one dominating the price path.
+    drift_sd = sigma / np.sqrt(_REGIME_LEN)
+
     # Slowly changing drift regimes: a piecewise-constant drift that
     # switches sign/magnitude every _REGIME_LEN candles, plus per-candle
     # Gaussian noise. This gives both trending and mean-reverting stretches
     # so SMA-cross and RSI-style algorithms both have something to trade.
     n_regimes = (n + _REGIME_LEN - 1) // _REGIME_LEN
-    regime_drift = rng.normal(loc=0.0, scale=_DRIFT_SCALE, size=n_regimes)
+    regime_drift = rng.normal(loc=0.0, scale=drift_sd, size=n_regimes)
     drift = np.repeat(regime_drift, _REGIME_LEN)[:n]
 
-    noise = rng.normal(loc=0.0, scale=_DEFAULT_SIGMA, size=n)
+    noise = rng.normal(loc=0.0, scale=sigma, size=n)
     log_returns = drift + noise
     log_prices = np.log(start_price) + np.cumsum(log_returns)
     close = np.exp(log_prices)
@@ -88,15 +115,16 @@ def synthetic_candles(
     body_lo = np.minimum(open_, close)
 
     # Wicks: a non-negative random extension above/below the body, scaled
-    # to price level so JPY-style (150-ish) and major (1.1-ish) pairs both
-    # get sane ranges.
-    wick_up = np.abs(rng.normal(loc=0.0, scale=_WICK_SCALE, size=n)) * close
-    wick_down = np.abs(rng.normal(loc=0.0, scale=_WICK_SCALE, size=n)) * close
+    # to the same per-candle sigma as the returns (not a fixed constant),
+    # so JPY-style (150-ish) and major (1.1-ish) pairs, and every
+    # granularity, get sane, proportionate ranges.
+    wick_up = np.abs(rng.normal(loc=0.0, scale=sigma, size=n)) * close
+    wick_down = np.abs(rng.normal(loc=0.0, scale=sigma, size=n)) * close
     high = body_hi + wick_up
     low = body_lo - wick_down
 
     candle_range = high - low
-    range_scale = candle_range / (close * _WICK_SCALE + 1e-12)
+    range_scale = candle_range / (close * sigma + 1e-12)
 
     # Volume: a seeded baseline with multiplicative noise, plus occasional
     # spikes that are more likely on large-range candles.

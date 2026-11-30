@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 
 import numpy as np
 
@@ -16,14 +16,93 @@ class CandlesValidationError(ValueError):
 
 
 def _as_readonly(arr: np.ndarray) -> np.ndarray:
-    arr = np.asarray(arr)
+    # Always copy: the Candles object must own its arrays. Never flip the
+    # writeable flag on (or otherwise alias) an array the caller still
+    # holds a reference to.
+    arr = np.array(arr, copy=True)
     arr.flags.writeable = False
     return arr
 
 
-@dataclass(frozen=True)
+def _require_1d(name: str, arr: np.ndarray) -> None:
+    if arr.ndim != 1:
+        raise CandlesValidationError(f"{name}: expected a 1-D array, got shape {arr.shape!r}")
+
+
+def _as_time(name: str, value: object) -> np.ndarray:
+    a = np.asarray(value)
+    _require_1d(name, a)
+    kind = a.dtype.kind
+    if kind in "iu":
+        # Integer epoch seconds: a lossless, exact cast by construction.
+        return a.astype("datetime64[s]")
+    if kind != "M":
+        raise CandlesValidationError(f"{name}: non-datetime dtype {a.dtype!r}")
+
+    bad = np.flatnonzero(np.isnat(a))
+    if bad.size:
+        raise CandlesValidationError(f"{name}: NaT at index {int(bad[0])}")
+
+    if a.dtype == np.dtype("datetime64[s]"):
+        return a
+
+    converted = a.astype("datetime64[s]")
+    # Converting to second resolution must be lossless (no fractional
+    # seconds silently truncated away).
+    round_tripped = converted.astype(a.dtype)
+    mismatch = np.flatnonzero(round_tripped != a)
+    if mismatch.size:
+        raise CandlesValidationError(
+            f"{name}: lossy conversion to second resolution at index {int(mismatch[0])}"
+        )
+    return converted
+
+
+def _as_price(name: str, value: object) -> np.ndarray:
+    a = np.asarray(value)
+    _require_1d(name, a)
+    if a.dtype.kind not in "fiu":
+        raise CandlesValidationError(f"{name}: non-numeric dtype {a.dtype!r}")
+    return a.astype(np.float64, copy=False)
+
+
+def _as_volume(name: str, value: object) -> np.ndarray:
+    a = np.asarray(value)
+    _require_1d(name, a)
+    kind = a.dtype.kind
+    if kind in "iu":
+        if kind == "u":
+            bad = np.flatnonzero(a > np.iinfo(np.int64).max)
+            if bad.size:
+                raise CandlesValidationError(
+                    f"{name}: value exceeds int64 range at index {int(bad[0])}"
+                )
+        out = a.astype(np.int64)
+    elif kind == "f":
+        bad = np.flatnonzero(~np.isfinite(a))
+        if bad.size:
+            raise CandlesValidationError(f"{name}: non-finite value at index {int(bad[0])}")
+        bad = np.flatnonzero(a != np.round(a))
+        if bad.size:
+            raise CandlesValidationError(f"{name}: non-integer value at index {int(bad[0])}")
+        out = a.astype(np.int64)
+    else:
+        raise CandlesValidationError(f"{name}: non-numeric dtype {a.dtype!r}")
+
+    bad = np.flatnonzero(out < 0)
+    if bad.size:
+        raise CandlesValidationError(f"{name}: negative value at index {int(bad[0])}")
+    return out
+
+
+@dataclass(frozen=True, eq=False)
 class Candles:
-    """A validated, read-only OHLCV series for one instrument/granularity."""
+    """A validated, read-only OHLCV series for one instrument/granularity.
+
+    `==` and `hash()` use identity (this class has no value-based
+    equality defined by §3.2); compare individual arrays explicitly
+    (e.g. with `np.array_equal`) if value comparison is needed.
+    """
 
     time: np.ndarray
     open: np.ndarray
@@ -35,21 +114,12 @@ class Candles:
     granularity: str
 
     def __post_init__(self) -> None:
-        time = np.asarray(self.time)
-        if time.dtype != np.dtype("datetime64[s]"):
-            time = time.astype("datetime64[s]")
-
-        def _as_float(name: str, arr: object) -> np.ndarray:
-            a = np.asarray(arr)
-            if a.dtype.kind not in "fiu":
-                raise CandlesValidationError(f"{name}: non-numeric dtype {a.dtype!r}")
-            return a.astype(np.float64, copy=False)
-
-        open_ = _as_float("open", self.open)
-        high = _as_float("high", self.high)
-        low = _as_float("low", self.low)
-        close = _as_float("close", self.close)
-        volume = np.asarray(self.volume).astype(np.int64, copy=False)
+        time = _as_time("time", self.time)
+        open_ = _as_price("open", self.open)
+        high = _as_price("high", self.high)
+        low = _as_price("low", self.low)
+        close = _as_price("close", self.close)
+        volume = _as_volume("volume", self.volume)
 
         columns = {
             "time": time,
@@ -95,10 +165,6 @@ class Candles:
                 f"high: value below max(open, close) at index {int(bad[0])}"
             )
 
-        bad = np.flatnonzero(volume < 0)
-        if bad.size:
-            raise CandlesValidationError(f"volume: negative value at index {int(bad[0])}")
-
         for name, arr in columns.items():
             object.__setattr__(self, name, _as_readonly(arr))
 
@@ -108,12 +174,12 @@ class Candles:
     def __getitem__(self, s: slice) -> Candles:
         if not isinstance(s, slice):
             raise TypeError("Candles only supports slicing, not integer or fancy indexing")
-        return replace(
-            self,
-            time=self.time[s],
-            open=self.open[s],
-            high=self.high[s],
-            low=self.low[s],
-            close=self.close[s],
-            volume=self.volume[s],
-        )
+        # A slice of already-validated, owned, read-only arrays is itself
+        # valid: build the result directly (bypassing __init__ /
+        # __post_init__) so slicing is a cheap, re-validation-free view.
+        new = object.__new__(Candles)
+        for name in ("time", "open", "high", "low", "close", "volume"):
+            object.__setattr__(new, name, getattr(self, name)[s])
+        object.__setattr__(new, "instrument", self.instrument)
+        object.__setattr__(new, "granularity", self.granularity)
+        return new

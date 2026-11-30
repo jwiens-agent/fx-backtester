@@ -1,5 +1,16 @@
 # T2 — Test report (card t_5ff5e04e)
 
+> **Correction round 1 addendum (card t_83a8c946).** This report
+> describes the original PR state. It is **superseded** on the coverage
+> and "nothing unclear" claims below by the architect review
+> (`https://github.com/jwiens-agent/fx-backtester/pull/4#issuecomment-7274398243`)
+> and the fixes in correction round 1: M1-M4 and m1-m8 were real gaps
+> (volume/NaT/newline validation holes, unpinned OHLC-invariant tests,
+> unpinned synthetic Build items, the ownership/equality design notes,
+> and the vacuous half-open test called out below). The original text is
+> left as-is for history; see `docs/tasks/t_83a8c946/TEST_HANDOFF.md` for
+> the correction round's own test report.
+
 Branch: `feat/t2-core-data`. PR: https://github.com/jwiens-agent/fx-backtester/pull/4
 (draft). Verified at developer head `f1e4a23e552ad18c5fda2410cccf9ea066988e40`.
 
@@ -98,12 +109,15 @@ tester tests). No test was skipped or marked `xfail`.
 | Volume is not constant | `test_synthetic_volume_is_positive_int64_and_not_constant` |
 | Generating 1M candles takes under 1s | `test_synthetic_one_million_candles_ohlc_invariants_and_speed` (asserts `elapsed < 1.0`) |
 
-No acceptance criterion from PLAN.md §8 T2 is uncovered. `exactly one of n or
-end`, `n`/`end` length control, zero-`n` rejection, the no-weekend-gap
-spacing claim, `open[i] == close[i-1]`, start-price defaults/override and the
-"result is a valid Candles with metadata" check are all Build-list items
-explicitly named in the task body and are also covered (see table above),
-even though they are not separately bulleted under "Acceptance" in PLAN.md.
+No acceptance criterion from PLAN.md §8 T2 is uncovered by *some* test, but
+**correction round 1 found that coverage was not pinned tightly enough**:
+the OHLC-invariant tests only exercised one-sided violations (M4), and the
+"volume not constant" / "OHLC invariants hold" acceptance items left the
+volume dtype/NaN/inf handling (M1), several synthetic Build-list behaviors
+(spikes, range correlation, regimes, wick non-negativity, unaligned `end`
+rounding — m5), and the half-open-range test below (m8) effectively
+unpinned. See `docs/tasks/t_83a8c946/TEST_HANDOFF.md` for the added tests
+that close these gaps.
 
 ## Frozen-file and hygiene checks
 
@@ -141,9 +155,19 @@ on every pushed commit, including this one.
 
 ## Things unclear or questionable in the handoff
 
-Nothing in `TEST_HANDOFF.md` was unclear or incorrect. One small
-observation, not a defect: the handoff's "edge cases" list does not mention
-that `fallback_pip_size` also rejects names with the right separator but
-wrong segment lengths (e.g. `"E_USD"`, `"EUR_U"`); I added coverage for that
-case as well (`test_fallback_pip_size_rejects_malformed_names`), confirming
-the regex contract in §3.3 holds for those boundary cases too.
+**Superseded by correction round 1 (see addendum at the top of this file).**
+The architect review found this conclusion overstated: M1-M4 (unsafe
+volume `astype`, a NaT that slipped past the strictly-increasing check,
+`fallback_pip_size` accepting a trailing newline via `match` instead of
+`fullmatch`, and the OHLC invariant tests only exercising one-sided
+cases) were real, reproducible defects, and m1-m8 covered more gaps
+(malformed `instruments.json` raising raw errors, missing 1-D/NaT/lossy
+time checks, unpinned synthetic spike/regime/wick/unaligned-end
+behaviour, aliasing the caller's arrays, `Candles == Candles` raising,
+and this file's own coverage table overstating what was tested — see
+below). One small observation from the original pass, not a defect: the
+handoff's "edge cases" list does not mention that `fallback_pip_size`
+also rejects names with the right separator but wrong segment lengths
+(e.g. `"E_USD"`, `"EUR_U"`); coverage was added for that case as well
+(`test_fallback_pip_size_rejects_malformed_names`), confirming the regex
+contract in §3.3 holds for those boundary cases too.

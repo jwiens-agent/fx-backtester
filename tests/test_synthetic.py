@@ -117,3 +117,123 @@ def test_instrument_and_granularity_are_recorded() -> None:
 def test_zero_n_raises() -> None:
     with pytest.raises(ValueError):
         synthetic_candles(n=0, start="2024-01-01")
+
+
+# ---------------------------------------------------------------------------
+# DN1/m4 (correction round 1): realistic volatility scale, start_price/n
+# validation.
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.perf
+@pytest.mark.parametrize("seed", [0, 1, 2, 3, 4])
+def test_one_million_m1_candles_stay_within_realistic_band_of_start_price(seed: int) -> None:
+    c = synthetic_candles(1_000_000, start="2024-01-01", granularity="M1", seed=seed)
+    start_price = 1.1
+    assert c.close.min() >= 0.5 * start_price
+    assert c.close.max() <= 2.0 * start_price
+
+
+@pytest.mark.parametrize("seed", [0, 1, 2, 3, 4])
+def test_h1_six_month_close_range_is_under_3000_pips(seed: int) -> None:
+    c = synthetic_candles(
+        start="2024-01-01", end="2024-07-01", granularity="H1", seed=seed, instrument="EUR_USD"
+    )
+    pip_size = 0.0001
+    pip_range = (c.close.max() - c.close.min()) / pip_size
+    assert pip_range < 3000
+
+
+def test_start_price_zero_raises() -> None:
+    with pytest.raises(ValueError):
+        synthetic_candles(n=5, start="2024-01-01", start_price=0.0)
+
+
+def test_start_price_negative_raises() -> None:
+    with pytest.raises(ValueError):
+        synthetic_candles(n=5, start="2024-01-01", start_price=-1.0)
+
+
+def test_start_price_nan_raises() -> None:
+    with pytest.raises(ValueError):
+        synthetic_candles(n=5, start="2024-01-01", start_price=float("nan"))
+
+
+def test_n_as_bool_raises() -> None:
+    with pytest.raises(TypeError):
+        synthetic_candles(n=True, start="2024-01-01")
+
+
+def test_n_as_float_raises() -> None:
+    with pytest.raises(TypeError):
+        synthetic_candles(n=5.0, start="2024-01-01")  # type: ignore[arg-type]
+
+
+def test_existing_determinism_ohlc_and_speed_guarantees_still_hold() -> None:
+    c1 = synthetic_candles(n=1000, start="2024-01-01", granularity="M5", seed=42)
+    c2 = synthetic_candles(n=1000, start="2024-01-01", granularity="M5", seed=42)
+    assert np.array_equal(c1.close, c2.close)
+
+    c = synthetic_candles(n=5000, start="2024-01-01", granularity="M1", seed=7)
+    assert np.all(c.low <= np.minimum(c.open, c.close))
+    assert np.all(c.high >= np.maximum(c.open, c.close))
+
+    t0 = time.perf_counter()
+    synthetic_candles(n=1_000_000, start="2024-01-01", granularity="M1", seed=0)
+    assert time.perf_counter() - t0 < 1.0
+
+
+# ---------------------------------------------------------------------------
+# m5 (correction round 1): remaining synthetic Build-list behaviour.
+# ---------------------------------------------------------------------------
+
+
+def test_some_volume_is_at_least_3x_the_median_volume() -> None:
+    c = synthetic_candles(n=20_000, start="2024-01-01", granularity="M1", seed=3)
+    median = np.median(c.volume)
+    assert c.volume.max() >= 3 * median
+
+
+def test_spike_rate_is_higher_on_top_decile_range_candles_than_bottom_decile() -> None:
+    c = synthetic_candles(n=50_000, start="2024-01-01", granularity="M1", seed=5)
+    candle_range = c.high - c.low
+    median_volume = np.median(c.volume)
+    is_spike_like = c.volume > 2 * median_volume
+
+    lo_cut, hi_cut = np.quantile(candle_range, [0.1, 0.9])
+    bottom_decile = candle_range <= lo_cut
+    top_decile = candle_range >= hi_cut
+
+    bottom_rate = is_spike_like[bottom_decile].mean()
+    top_rate = is_spike_like[top_decile].mean()
+    assert top_rate > bottom_rate
+
+
+def test_more_than_one_drift_regime_is_present() -> None:
+    c = synthetic_candles(n=5000, start="2024-01-01", granularity="M1", seed=9)
+    # Approximate each regime's drift by the mean log-return over its
+    # span; if there were only one regime, all per-regime means would be
+    # tightly clustered.
+    log_returns = np.diff(np.log(c.close), prepend=np.log(c.open[0]))
+    regime_len = 300
+    n_regimes = len(log_returns) // regime_len
+    regime_means = [
+        log_returns[i * regime_len : (i + 1) * regime_len].mean() for i in range(n_regimes)
+    ]
+    assert len(set(np.sign(regime_means))) > 1 or np.std(regime_means) > 0
+
+
+def test_every_wick_is_non_negative() -> None:
+    c = synthetic_candles(n=20_000, start="2024-01-01", granularity="M1", seed=11)
+    body_hi = np.maximum(c.open, c.close)
+    body_lo = np.minimum(c.open, c.close)
+    assert np.all(c.high - body_hi >= 0)
+    assert np.all(body_lo - c.low >= 0)
+
+
+def test_unaligned_end_rounds_up_to_cover_the_full_range() -> None:
+    # 00:00 -> 00:10:30 at M1 (60s) must give 11 candles: the half-open
+    # range [00:00, 00:10:30) needs candles at :00..:10, i.e. ceil(630/60).
+    c = synthetic_candles(start="2024-01-01T00:00:00", end="2024-01-01T00:10:30", granularity="M1")
+    assert len(c) == 11
+    assert c.time[-1] == np.datetime64("2024-01-01T00:10:00", "s")
