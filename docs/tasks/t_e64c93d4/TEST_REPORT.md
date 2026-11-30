@@ -1,8 +1,10 @@
 # TEST_REPORT — T13: algorithm discovery and `fxbt list-algos` (t_e64c93d4)
 
 Reviewer: tester. PR: https://github.com/jwiens-agent/fx-backtester/pull/13
-(draft, base `main`). Commit tested (exact head, unchanged throughout this
-review): `7cd5d3323f22faa802b1f288416e0e63ad8f8114`.
+(draft, base `main`). Commit tested initially (exact head at review start):
+`7cd5d3323f22faa802b1f288416e0e63ad8f8114`. Final head after the tester's
+own commits (new test file + report, plus one CI-portability fix to that
+new test file): `56580d10eb75a581e559ff784641c204b2bc1b28`.
 
 ## Setup
 
@@ -79,11 +81,26 @@ gh api "repos/jwiens-agent/fx-backtester/actions/runs?head_sha=7cd5d3323f22faa80
 gh api "repos/jwiens-agent/fx-backtester/actions/runs/46450729592/jobs"
 ```
 
-All 4 jobs on the exact head SHA: `lint` success, `test (3.11)` success,
-`test (3.13)` success, `ci` success. `gh pr checks 13` itself returned a
-GraphQL permissions error for this token on `statusCheckRollup`, so the
-`actions/runs` API (as the card instructs) was used instead — this is a
-token-scope quirk, not a CI problem.
+All 4 jobs on the developer's original head SHA: `lint` success, `test
+(3.11)` success, `test (3.13)` success, `ci` success. `gh pr checks 13`
+itself returned a GraphQL permissions error for this token on
+`statusCheckRollup`, so the `actions/runs` API (as the card instructs)
+was used instead — this is a token-scope quirk, not a CI problem.
+
+After the tester's two follow-up commits (new test file, then a fix to
+that file for CI portability — see "Issues found" below), CI was
+re-verified on the exact final head:
+
+```
+gh api "repos/jwiens-agent/fx-backtester/actions/runs?head_sha=56580d10eb75a581e559ff784641c204b2bc1b28"
+gh api "repos/jwiens-agent/fx-backtester/actions/runs/46452860617/jobs"
+```
+
+All 4 jobs green on `56580d10eb75a581e559ff784641c204b2bc1b28`: `lint`
+success, `test (3.11)` success, `test (3.13)` success, `ci` success.
+(The intermediate commit `b6cc2b5` briefly failed `test (3.11)`/`ci` due
+to the tester's own test bug described below; that commit is superseded
+by the final head and is not the PR's current state.)
 
 ## New tester test file: `tests/test_t13_tester_handoff.py` (15 tests, all pass)
 
@@ -176,4 +193,5 @@ literally — the automated test now accepts either manifestation.
 ## Verdict
 
 Everything passes, every acceptance criterion is covered, CI is green on
-the exact head SHA. Approving.
+the exact final head SHA (`56580d10eb75a581e559ff784641c204b2bc1b28`):
+`lint`, `test (3.11)`, `test (3.13)`, `ci` all success. Approving.
