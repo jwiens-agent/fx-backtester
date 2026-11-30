@@ -13,9 +13,22 @@ Unknown-algorithm and unknown-parameter checks need the algorithm registry and
 so are **not** done here; they happen in `fxbt.batch.plan`, which is the only
 place that has both a `RunConfig` and a registry.
 
-YAML loading uses `yaml.safe_load` only (never `yaml.load` / `yaml.unsafe_load`
-/ `yaml.full_load`), so a config file can never construct an arbitrary Python
-object.
+Every failure to read or parse a config file -- a missing file, a
+directory given as the path, a non-UTF-8 file, a YAML or JSON syntax
+error, an unsafe YAML tag, or a value that is syntactically fine but
+semantically bad (an impossible calendar date, a number too large to
+convert to `float`) -- is also raised as a `ConfigError`, with the file
+path at the start of the message, using `raise ... from None`.
+
+YAML is parsed with `yaml.safe_load` (for a `--param` value) or with a
+`yaml.SafeLoader` subclass (`_ConfigLoader`, for a config file) only --
+never `yaml.load`/`yaml.unsafe_load`/`yaml.full_load` with an unsafe
+loader -- so a config file can never construct an arbitrary Python
+object. `_ConfigLoader` additionally leaves YAML timestamps as plain
+strings (instead of letting PyYAML construct a `date`/`datetime` while
+parsing), so a bad date in a YAML file surfaces through this module's
+own `parse_utc`/`ConfigError` path exactly like the JSON form, instead
+of escaping as a bare `ValueError` from inside `yaml.load`.
 """
 
 from __future__ import annotations
@@ -24,6 +37,7 @@ import dataclasses
 import json
 import math
 import os
+import re
 from pathlib import Path
 from typing import Any
 
@@ -38,6 +52,40 @@ DEFAULT_ALGOS_DIR = "algos"
 DEFAULT_OUT_DIR = "reports"
 DEFAULT_SPREAD_PIPS = 0.0
 DATA_SOURCES = ("oanda", "synthetic")
+
+#: §3.11: `name` becomes a path segment of the output directory
+#: (`<out_dir>/<ts>-<name>`), so it must be a single safe segment: no `/`,
+#: no `..`, no leading dot-dot, no control characters.
+_NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
+
+
+class _ConfigLoader(yaml.SafeLoader):
+    """A `yaml.SafeLoader` that leaves YAML 1.1 timestamps as plain strings.
+
+    PyYAML's built-in timestamp constructor calls `datetime.date`/
+    `datetime.datetime` directly while *parsing*, so an invalid calendar
+    date such as `to: 2024-02-30` raises a bare `ValueError` from inside
+    `yaml.load`/`yaml.safe_load`, before this module's own validation
+    (`parse_utc`, called from `_validate_range`) ever sees the value --
+    breaking YAML/JSON parity (the JSON form, where dates are always
+    strings, already gets a proper `ConfigError` naming `ranges[i].to`).
+
+    Removing the implicit timestamp resolver means an unquoted YAML date
+    is handed to `_run_config_from_dict` as the same plain string the
+    JSON form would produce, so both forms go through the exact same
+    `parse_utc` call and produce the exact same `ConfigError`.
+
+    This loader is still a `yaml.SafeLoader` subclass: it adds no
+    constructor for any tag, so it can never build an arbitrary Python
+    object. `load_config` never uses `yaml.load`/`yaml.unsafe_load`/
+    `yaml.full_load` with an unsafe loader.
+    """
+
+
+_ConfigLoader.yaml_implicit_resolvers = {
+    first_char: [(tag, regexp) for tag, regexp in resolvers if tag != "tag:yaml.org,2002:timestamp"]
+    for first_char, resolvers in yaml.SafeLoader.yaml_implicit_resolvers.items()
+}
 
 _TOP_LEVEL_KEYS = frozenset(
     {
@@ -132,7 +180,10 @@ def _validate_number(
 ) -> float:
     if isinstance(value, bool) or not isinstance(value, int | float):
         raise ConfigError(f"{path}: must be a number, got {type(value).__name__}")
-    number = float(value)
+    try:
+        number = float(value)
+    except OverflowError:
+        raise ConfigError(f"{path}: must be a finite number, value too large") from None
     if math.isnan(number) or math.isinf(number):
         raise ConfigError(f"{path}: must be a finite number, got {number}")
     if minimum is not None:
@@ -255,6 +306,11 @@ def _run_config_from_dict(raw: Any) -> RunConfig:
     name = mapping.get("name")
     if name is not None:
         name = _validate_str("name", name)
+        if not _NAME_RE.fullmatch(name):
+            raise ConfigError(
+                f"name: must match [A-Za-z0-9][A-Za-z0-9._-]{{0,63}} (a safe path "
+                f"segment with no '/', '..' or control characters), got {name!r}"
+            )
 
     data = _validate_data(mapping.get("data"), "data")
 
@@ -316,18 +372,49 @@ def _run_config_from_dict(raw: Any) -> RunConfig:
 def load_config(path: str | Path) -> RunConfig:
     """Load a YAML (`.yaml`/`.yml`) or JSON (`.json`) run config file.
 
-    Raises `ConfigError` for an unsupported extension, a top-level value that
-    is not a mapping, an unknown key, or any other validation failure, with
-    the field path at the start of the message. YAML is parsed with
-    `yaml.safe_load` only.
+    Raises `ConfigError` for an unsupported extension, a top-level value
+    that is not a mapping, an unknown key, or any other validation
+    failure, with the field path at the start of the message.
+    `ConfigError` is also raised -- instead of letting a raw exception
+    escape -- for every way reading or parsing the file can fail: a
+    missing file, a directory given as the path, a non-UTF-8 file, a
+    YAML or JSON syntax error, or a value only parsing reveals is bad
+    (e.g. a YAML date like `2024-02-30` that is not a real calendar
+    date). In every case the message starts with the file path.
+
+    YAML is parsed with a `yaml.SafeLoader` subclass only (see
+    `_ConfigLoader`); `yaml.load`/`yaml.unsafe_load`/`yaml.full_load`
+    with an unsafe loader are never used, so a config file can never
+    construct an arbitrary Python object.
     """
     path = Path(path)
     suffix = path.suffix.lower()
-    text = path.read_text(encoding="utf-8")
+    try:
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        raise ConfigError(f"{path}: config file not found") from None
+    except IsADirectoryError:
+        raise ConfigError(f"{path}: is a directory, not a config file") from None
+    except UnicodeDecodeError as exc:
+        raise ConfigError(f"{path}: cannot read config file: {exc}") from None
+    except OSError as exc:
+        raise ConfigError(f"{path}: cannot read config file: {exc}") from None
+
     if suffix in (".yaml", ".yml"):
-        raw = yaml.safe_load(text)
+        try:
+            raw = yaml.load(text, Loader=_ConfigLoader)  # noqa: S506 - SafeLoader subclass
+        except yaml.MarkedYAMLError as exc:
+            mark = exc.problem_mark
+            loc = f" at line {mark.line + 1}, column {mark.column + 1}" if mark else ""
+            problem = exc.problem or str(exc)
+            raise ConfigError(f"{path}: invalid YAML{loc}: {problem}") from None
+        except yaml.YAMLError as exc:
+            raise ConfigError(f"{path}: invalid YAML: {exc}") from None
     elif suffix == ".json":
-        raw = json.loads(text)
+        try:
+            raw = json.loads(text)
+        except json.JSONDecodeError as exc:
+            raise ConfigError(f"{path}: invalid JSON: {exc}") from None
     else:
         raise ConfigError(
             f"{path}: unsupported config file extension {path.suffix!r} "
@@ -345,7 +432,12 @@ def _parse_cli_param(item: str) -> tuple[str, Any]:
     if not key:
         raise ConfigError(f"--param {item!r}: key must not be empty")
     # §3.10: "--param values are parsed as YAML scalars."
-    value = yaml.safe_load(raw_value)
+    try:
+        value = yaml.safe_load(raw_value)
+    except yaml.YAMLError as exc:
+        raise ConfigError(f"--param {item!r}: invalid YAML scalar: {exc}") from None
+    if isinstance(value, list | dict):
+        raise ConfigError(f"--param {item!r}: value must be a scalar, got {type(value).__name__}")
     return key, value
 
 

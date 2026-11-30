@@ -221,6 +221,70 @@ def test_mixed_algorithm_overrides(registry) -> None:
 
 
 # ---------------------------------------------------------------------------
+# R3 (T14 correction round 1): synthetic data gets a deterministic
+# default seed; oanda has no notion of a seed and stays None.
+# ---------------------------------------------------------------------------
+
+
+def test_synthetic_source_without_seed_defaults_to_zero(registry) -> None:
+    cfg = _cfg(
+        algorithms=[AlgorithmConfig(name="sma_cross", params={})],
+        data=DataConfig(source="synthetic", seed=None),
+    )
+    specs = plan(cfg, registry)
+    assert specs[0].seed == 0
+
+
+def test_synthetic_source_with_explicit_seed_is_unchanged(registry) -> None:
+    cfg = _cfg(
+        algorithms=[AlgorithmConfig(name="sma_cross", params={})],
+        data=DataConfig(source="synthetic", seed=42),
+    )
+    specs = plan(cfg, registry)
+    assert specs[0].seed == 42
+
+
+def test_oanda_source_without_seed_stays_none(registry) -> None:
+    cfg = _cfg(
+        algorithms=[AlgorithmConfig(name="sma_cross", params={})],
+        data=DataConfig(source="oanda", seed=None),
+    )
+    specs = plan(cfg, registry)
+    assert specs[0].seed is None
+
+
+# ---------------------------------------------------------------------------
+# R4/M01 (T14 correction round 1): the order test must distinguish
+# granularity-major from range-major order, not just algorithm/instrument
+# swaps.
+# ---------------------------------------------------------------------------
+
+
+def test_order_distinguishes_granularity_major_from_range_major(registry) -> None:
+    """2 granularities x 2 ranges: plan order is granularities outermost,
+    ranges innermost (algorithms -> instruments -> granularities ->
+    ranges, per docs/PLAN.md §3.12). This fails under a mutant that
+    swaps the granularity/range loop nesting, which the pre-R4 order
+    test (algorithm/instrument swap only) did not catch."""
+    cfg = _cfg(
+        algorithms=[AlgorithmConfig(name="sma_cross", params={})],
+        granularities=("H1", "M15"),
+        ranges=[
+            RangeConfig(start=_t("2024-01-01"), end=_t("2024-02-01")),
+            RangeConfig(start=_t("2024-03-01"), end=_t("2024-04-01")),
+        ],
+    )
+    specs = plan(cfg, registry)
+    run_ids = [s.run_id for s in specs]
+    assert run_ids == [
+        "000-sma_cross-EUR_USD-H1-20240101-20240201",
+        "001-sma_cross-EUR_USD-H1-20240301-20240401",
+        "002-sma_cross-EUR_USD-M15-20240101-20240201",
+        "003-sma_cross-EUR_USD-M15-20240301-20240401",
+    ]
+
+
+# ---------------------------------------------------------------------------
 # Unknown algorithm / unknown param
 # ---------------------------------------------------------------------------
 

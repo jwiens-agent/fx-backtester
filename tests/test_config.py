@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from types import SimpleNamespace
 
 import pytest
@@ -106,23 +107,43 @@ def test_unsupported_extension_raises(tmp_path) -> None:
         load_config(path)
 
 
-def test_yaml_loader_is_safe_load_only(tmp_path, monkeypatch) -> None:
+# ---------------------------------------------------------------------------
+# R2(a) (T14 correction round 1): `name` is a safe path segment.
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "bad_name",
+    ["../../etc/x", "/etc/passwd", "..", "a/b", "a\\b", "", "a\nb", "a b"],
+)
+def test_bad_name_rejected(tmp_path, bad_name) -> None:
+    with pytest.raises(ConfigError, match=r"^name: "):
+        _write_and_load(tmp_path, _base_config(name=bad_name))
+
+
+@pytest.mark.parametrize("good_name", ["majors-h1", "run.1", "A_b-C.9", "x"])
+def test_good_name_accepted(tmp_path, good_name) -> None:
+    cfg = _write_and_load(tmp_path, _base_config(name=good_name))
+    assert cfg.name == good_name
+
+
+def test_yaml_loader_is_safe_load_only(tmp_path) -> None:
     """A config file can never trigger an unsafe YAML constructor.
 
-    This would fail under the mutant "use yaml.load/yaml.unsafe_load
-    instead of yaml.safe_load": patching yaml.safe_load to a stub that
-    raises makes load_config fail, proving load_config actually calls
-    yaml.safe_load (and not some other loader) on the file text.
+    `load_config`'s custom `_ConfigLoader` is a `yaml.SafeLoader`
+    subclass that adds no constructor for any tag (it only removes the
+    implicit timestamp resolver -- see R1 of T14 correction round 1), so
+    it can never build an arbitrary Python object. This is pinned by
+    `test_python_tag_is_rejected_as_config_error` below, which would
+    fail under a mutant that switches to `yaml.load`/`yaml.unsafe_load`/
+    `yaml.full_load` with an unsafe loader: such a loader would at least
+    try to construct the `!!python/object/apply` target instead of
+    raising a YAML error.
     """
-    path = tmp_path / "cfg.yaml"
-    path.write_text(YAML_TEXT)
+    from fxbt.config import _ConfigLoader
 
-    def _boom(_text):
-        raise AssertionError("yaml.safe_load must be used")
-
-    monkeypatch.setattr(yaml, "safe_load", _boom)
-    with pytest.raises(AssertionError, match="yaml.safe_load must be used"):
-        load_config(path)
+    assert issubclass(_ConfigLoader, yaml.SafeLoader)
+    assert not issubclass(_ConfigLoader, yaml.UnsafeLoader | yaml.FullLoader)
 
 
 # ---------------------------------------------------------------------------
@@ -246,6 +267,91 @@ def test_empty_file_is_a_config_error(tmp_path) -> None:
 
 
 # ---------------------------------------------------------------------------
+# R1 (T14 correction round 1): every read/parse failure is a ConfigError
+# whose message starts with the file path or field path, raised `from
+# None`. One test per row of the architect's table
+# (PR #16, https://github.com/jwiens-agent/fx-backtester/pull/16#issuecomment-7286801297).
+# ---------------------------------------------------------------------------
+
+
+def test_yaml_syntax_error_is_config_error(tmp_path) -> None:
+    path = tmp_path / "cfg.yaml"
+    path.write_text("algorithms: [{name: sma_cross}\n  bad: [1, 2\n")
+    with pytest.raises(ConfigError, match=re.escape(str(path))):
+        load_config(path)
+
+
+def test_python_tag_is_rejected_as_config_error(tmp_path) -> None:
+    path = tmp_path / "cfg.yaml"
+    path.write_text("!!python/object/apply:builtins.list\n- [1]\n")
+    with pytest.raises(ConfigError, match=re.escape(str(path))):
+        load_config(path)
+
+
+def test_truncated_json_is_config_error(tmp_path) -> None:
+    path = tmp_path / "cfg.json"
+    path.write_text('{"algorithms": [{"name": "sma_cross"')
+    with pytest.raises(ConfigError, match=re.escape(str(path))):
+        load_config(path)
+
+
+def test_yaml_invalid_calendar_date_is_config_error_with_field_path(tmp_path) -> None:
+    """`to: 2024-02-30` is not a valid calendar date. Thanks to the
+    `_ConfigLoader` (R1), the value reaches `parse_utc` as the plain
+    string `\"2024-02-30\"`, exactly like the JSON form would, so the
+    error names the field path `ranges[0].to` instead of escaping as a
+    bare `ValueError: day is out of range for month` from inside
+    `yaml.load`."""
+    cfg = _base_config(ranges=[{"from": "2024-01-01", "to": "2024-02-30"}])
+    path = tmp_path / "cfg.yaml"
+    path.write_text(yaml.safe_dump(cfg))
+    with pytest.raises(ConfigError, match=r"ranges\[0\]\.to:"):
+        load_config(path)
+
+
+def test_huge_number_overflow_is_config_error(tmp_path) -> None:
+    cfg = _base_config(spread_pips=int("9" * 400))
+    path = tmp_path / "cfg.json"
+    path.write_text(json.dumps(cfg))
+    with pytest.raises(ConfigError, match=r"spread_pips: must be a finite number"):
+        load_config(path)
+
+
+def test_non_utf8_file_is_config_error(tmp_path) -> None:
+    path = tmp_path / "cfg.yaml"
+    path.write_bytes(b"name: \xff\xfe bad bytes\n")
+    with pytest.raises(ConfigError, match=re.escape(str(path))):
+        load_config(path)
+
+
+def test_missing_file_is_config_error(tmp_path) -> None:
+    path = tmp_path / "does_not_exist.yaml"
+    with pytest.raises(ConfigError, match=re.escape(str(path))):
+        load_config(path)
+
+
+def test_directory_path_is_config_error(tmp_path) -> None:
+    directory = tmp_path / "a_directory.yaml"
+    directory.mkdir()
+    with pytest.raises(ConfigError, match=re.escape(str(directory))):
+        load_config(directory)
+
+
+def test_cli_param_bad_yaml_is_config_error() -> None:
+    with pytest.raises(ConfigError, match=r"--param 'fast=\[': "):
+        config_from_args(_ns(param=["fast=["]))
+
+
+def test_config_error_chains_are_raised_from_none(tmp_path) -> None:
+    """Every R1 error is raised with `from None`: it has no `__cause__`
+    pointing back at the original YAML/JSON/OS exception."""
+    path = tmp_path / "does_not_exist.yaml"
+    with pytest.raises(ConfigError) as excinfo:
+        load_config(path)
+    assert excinfo.value.__cause__ is None
+
+
+# ---------------------------------------------------------------------------
 # workers
 # ---------------------------------------------------------------------------
 
@@ -339,6 +445,24 @@ def test_per_algorithm_spread_negative_rejected(tmp_path) -> None:
         _write_and_load(tmp_path, cfg)
 
 
+def test_spread_pips_mapping_negative_instrument_rejected(tmp_path) -> None:
+    """R4/M12: a negative value *inside* a per-instrument mapping is
+    rejected too, not just a negative scalar."""
+    with pytest.raises(ConfigError, match=r"spread_pips\.EUR_USD: must be a finite number >= 0"):
+        _write_and_load(tmp_path, _base_config(spread_pips={"EUR_USD": -1}))
+
+
+def test_per_algorithm_spread_pips_mapping_negative_instrument_rejected(tmp_path) -> None:
+    """R4/M12, algorithm-override form of the same mapping check."""
+    cfg = _base_config()
+    cfg["algorithms"][0]["spread_pips"] = {"EUR_USD": -1}
+    with pytest.raises(
+        ConfigError,
+        match=r"algorithms\[0\]\.spread_pips\.EUR_USD: must be a finite number >= 0",
+    ):
+        _write_and_load(tmp_path, cfg)
+
+
 # ---------------------------------------------------------------------------
 # data.source / data.seed
 # ---------------------------------------------------------------------------
@@ -409,6 +533,21 @@ def test_flags_param_parsed_as_yaml_scalar() -> None:
 def test_flags_param_without_equals_is_an_error() -> None:
     with pytest.raises(ConfigError, match=r"--param 'fast': must be of the form key=value"):
         config_from_args(_ns(param=["fast"]))
+
+
+# ---------------------------------------------------------------------------
+# R2(b) (T14 correction round 1): --param values must be YAML scalars.
+# ---------------------------------------------------------------------------
+
+
+def test_flags_param_list_value_rejected() -> None:
+    with pytest.raises(ConfigError, match=r"--param 'fast=\[1, 2\]': value must be a scalar"):
+        config_from_args(_ns(param=["fast=[1, 2]"]))
+
+
+def test_flags_param_dict_value_rejected() -> None:
+    with pytest.raises(ConfigError, match=r"--param 'fast=a: b': value must be a scalar"):
+        config_from_args(_ns(param=["fast=a: b"]))
 
 
 def test_flags_synthetic_and_seed() -> None:

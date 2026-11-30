@@ -132,6 +132,12 @@ def plan(config: RunConfig, registry: dict[str, AlgoInfo]) -> list[RunSpec]:
 
     specs: list[RunSpec] = []
     index = 0
+    seed = config.data.seed
+    if config.data.source == "synthetic" and seed is None:
+        # §3.10: the per-run seed is `seed + crc32(...)`, so synthetic data
+        # needs a fixed default; `oanda` has no notion of a seed and stays
+        # `None` (architect decision, T14 correction round 1, R3).
+        seed = 0
     for algo_cfg, algo_source in zip(config.algorithms, algo_sources, strict=True):
         algo_spread = (
             algo_cfg.spread_pips if algo_cfg.spread_pips is not None else config.spread_pips
@@ -160,7 +166,7 @@ def plan(config: RunConfig, registry: dict[str, AlgoInfo]) -> list[RunSpec]:
                             end=range_cfg.end,
                             spread_pips=spread_pips,
                             data_source=config.data.source,
-                            seed=config.data.seed,
+                            seed=seed,
                             cache_dir=config.cache_dir,
                         )
                     )
