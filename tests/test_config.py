@@ -764,3 +764,37 @@ def test_run_config_equality_is_by_value(tmp_path) -> None:
     cfg2 = config_from_args(_ns())
     assert cfg1 == cfg2
     assert cfg1 is not cfg2
+
+
+# ---------------------------------------------------------------------------
+# F1 (T15 carry-over): a PyYAML tag constructor raising something other than
+# yaml.YAMLError/ValueError/TypeError/RecursionError must still become a
+# ConfigError naming the file or flag, not a bare uncaught exception.
+# ---------------------------------------------------------------------------
+
+
+def test_bad_bool_tag_in_yaml_file_is_a_config_error(tmp_path) -> None:
+    """`!!bool foo` makes PyYAML's SafeConstructor.construct_yaml_bool raise
+    a bare `KeyError('foo')` (its `bool_values` lookup has no 'foo' key),
+    which escapes `yaml.load` as a plain `KeyError`, not a
+    `yaml.YAMLError`/`ValueError`/`TypeError`/`RecursionError`. Without the
+    F1 `except Exception` catch-all in `load_config`'s YAML branch, this
+    would propagate out of `load_config` as an uncaught `KeyError` instead
+    of a `ConfigError` naming the file.
+    """
+    path = tmp_path / "cfg.yaml"
+    path.write_text("name: !!bool foo\n")
+    with pytest.raises(ConfigError, match=re.escape(str(path))):
+        load_config(path)
+
+
+def test_flags_param_bad_int_tag_empty_value_is_a_config_error() -> None:
+    """`--param fast=!!int ''` makes PyYAML's SafeConstructor.construct_yaml_int
+    raise a bare `IndexError('string index out of range')` for the empty
+    sign-prefix lookup, not a `yaml.YAMLError`/`ValueError`/`TypeError`/
+    `RecursionError`. Without the F1 `except Exception` catch-all in
+    `_parse_cli_param`, this would propagate as an uncaught `IndexError`
+    instead of a `ConfigError` naming the `--param` flag.
+    """
+    with pytest.raises(ConfigError, match=r"--param \"fast=!!int ''\": "):
+        config_from_args(_ns(param=["fast=!!int ''"]))
