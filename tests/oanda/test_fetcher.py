@@ -156,7 +156,9 @@ def test_incomplete_last_candle_is_dropped_and_coverage_ends_there():
 
 
 def test_duplicates_on_page_boundary_are_removed():
-    rows = _series(0, 10, 3600)
+    # T1: use more than one PAGE_SIZE (5000) worth of candles, so there are
+    # genuinely >= 2 pages and the includeFirst=false branch below runs.
+    rows = _series(0, PAGE_SIZE + 100, 60)
 
     class DuplicatingServer(FakeCandleServer):
         """Re-serves the cursor candle too, as a defensive boundary dup."""
@@ -164,15 +166,20 @@ def test_duplicates_on_page_boundary_are_removed():
         def get_json(self, path, params=None):
             body = super().get_json(path, params)
             if params["includeFirst"] == "false" and body["candles"]:
-                # Prepend a duplicate of the previous page's last candle.
-                body["candles"].insert(0, _mk_candle(*rows[0]))
+                # Prepend a duplicate of page 1's last candle.
+                body["candles"].insert(0, _mk_candle(*rows[PAGE_SIZE - 1]))
             return body
 
     srv = DuplicatingServer(rows)
-    result = fetch_candles(srv, "EUR_USD", "H1", 0, 10 * 3600 + 3600, clock=lambda: 10**9)
-    # Even though a duplicate was injected, the time only appears once.
-    assert len(result.candles) == 10
-    assert len(set(result.candles.time.tolist())) == 10
+    total = len(rows)
+    result = fetch_candles(srv, "EUR_USD", "M1", 0, total * 60 + 60, clock=lambda: 10**9)
+    # At least 2 pages were actually fetched, or the duplicate-injecting
+    # branch above never ran and this test would be vacuous.
+    assert len(srv.requests) >= 2
+    # Even though a duplicate was injected on every later page, each time
+    # only appears once in the result, and nothing is missing.
+    assert len(result.candles) == total
+    assert len(set(result.candles.time.tolist())) == total
 
 
 def test_candles_at_or_after_to_are_dropped():
@@ -182,6 +189,91 @@ def test_candles_at_or_after_to_are_dropped():
     result = fetch_candles(server, "EUR_USD", "H1", 0, to_s, clock=lambda: 10**9)
     assert len(result.candles) == 10
     assert int(result.candles.time[-1].astype("int64")) < to_s
+
+
+def test_candles_before_start_are_dropped_and_coverage_clamps_to_now():
+    """T2: clamping `to` to the clock, and dropping candles at/after it.
+
+    Every other test uses `clock=lambda: 10**9`, far in the future, so the
+    clamp itself is never exercised. Use a clock earlier than the
+    requested `end`, with a fake that happily serves candles at and after
+    that clock time too (as a real server might, if the request raced the
+    clock). The clamp must drop them and the recorded coverage end must
+    equal the clock, not the requested end.
+    """
+    clock_s = 10 * 3600 + 1800  # strictly between candle 10 and candle 11
+    rows = _series(0, 20, 3600)  # candles at 0, 3600, ..., 19*3600
+    server = FakeCandleServer(rows)
+
+    result = fetch_candles(server, "EUR_USD", "H1", 0, 20 * 3600, clock=lambda: clock_s)
+
+    # Only candles strictly before the clock (0 .. 10*3600 inclusive) survive.
+    kept_times = result.candles.time.astype("int64").tolist()
+    assert kept_times == [i * 3600 for i in range(11)]
+    assert all(t < clock_s for t in kept_times)
+    assert result.coverage_end == clock_s
+
+
+class CoveringFirstServer(FakeCandleServer):
+    """Models OANDA's documented `includeFirst` semantics: the candle
+    *covering* `from`, which may start strictly before `from` when `from`
+    is not on a candle boundary (the common case for a date-only `--from`
+    on D/H4/W). `FakeCandleServer`'s plain `bisect_left` never returns a
+    candle before `from`, so it cannot model this.
+    """
+
+    def get_json(self, path, params=None):
+        params = dict(params or {})
+        self.requests.append(params)
+        from_s = _parse_rfc3339(params["from"])
+        include_first = params["includeFirst"] == "true"
+        count = int(params["count"])
+        if include_first:
+            idx = max(bisect.bisect_right(self._times, from_s) - 1, 0)
+        else:
+            idx = bisect.bisect_right(self._times, from_s)
+        page = self._rows[idx : idx + count]
+        return {
+            "candles": [_mk_candle(*row) for row in page],
+            "granularity": params["granularity"],
+            "instrument": self.instrument,
+        }
+
+
+def test_fetch_drops_the_pre_start_candle_from_includefirst(tmp_path):
+    """B2: a D/H4/W-style, non-aligned `from` gets back the candle that
+    *covers* it, which starts before `from`. Without the fix, that candle
+    would be handed to `cache.store` outside the covered interval, which
+    raises `ValueError` and stores nothing at all.
+    """
+    day = 24 * 3600
+    start_s = int(datetime(2024, 1, 1, tzinfo=UTC).timestamp())
+    covering_s = start_s - 2 * 3600  # 2023-12-31T22:00:00Z: covers `from`
+    rows = [
+        (covering_s, 1.10, 1.1002, 1.0998, 1.1001),
+        (covering_s + day, 1.11, 1.1102, 1.1098, 1.1101),
+        (covering_s + 2 * day, 1.12, 1.1202, 1.1198, 1.1201),
+    ]
+    server = CoveringFirstServer(rows)
+    end_s = covering_s + 3 * day
+
+    result = fetch(
+        "EUR_USD",
+        "D",
+        start_s,
+        end_s,
+        cache_dir=tmp_path,
+        client=server,
+        clock=lambda: end_s + 10**6,
+    )
+
+    # The pre-start covering candle is dropped; the later ones are kept.
+    assert result.new_candles == 2
+    loaded = load_candles(tmp_path, "EUR_USD", "D", start_s, end_s)
+    assert len(loaded) == 2
+    assert int(loaded.time[0].astype("int64")) == covering_s + day
+    assert all(int(t) >= start_s for t in loaded.time.astype("int64").tolist())
+    assert result.covered == [(np.datetime64(start_s, "s"), np.datetime64(end_s, "s"))]
 
 
 def test_pagination_error_against_a_server_that_never_advances():
@@ -233,12 +325,34 @@ def test_retries_happen_inside_pagination_on_a_503(fake_clock, sleep_spy):
 # ---------------------------------------------------------------------------
 
 
+class RecordingClient:
+    """Records every path it is called with; for zero-request assertions
+    that don't depend on an exception (unlike `RaisingClient`, this
+    actually proves what was called, instead of relying on an
+    `AssertionError` that a catch-all elsewhere might swallow)."""
+
+    def __init__(self) -> None:
+        self.calls: list[str] = []
+
+    def get_json(self, path, params=None):
+        self.calls.append(path)
+        return {"candles": []}
+
+
 def test_fetch_stores_candles_and_a_second_identical_fetch_makes_zero_requests(tmp_path):
     rows = _series(0, 20, 3600)
-    server = FakeCandleServer(rows)
     start = 0
     end = 20 * 3600
 
+    class ServingInstrumentInfoServer(FakeCandleServer):
+        def get_json(self, path, params=None):
+            if path == "/v3/accounts":
+                return {"accounts": [{"id": "001-002-0030-001"}]}
+            if path.endswith("/instruments"):
+                return {"instruments": [{"name": "EUR_USD", "pipLocation": -4}]}
+            return super().get_json(path, params)
+
+    server = ServingInstrumentInfoServer(rows)
     result = fetch(
         "EUR_USD", "H1", start, end, cache_dir=tmp_path, client=server, clock=lambda: 10**9
     )
@@ -248,19 +362,116 @@ def test_fetch_stores_candles_and_a_second_identical_fetch_makes_zero_requests(t
     loaded = load_candles(tmp_path, "EUR_USD", "H1", start, end)
     assert len(loaded) == 20
 
-    # Second, identical fetch must make zero requests at all.
+    # B3: the instrument info lookup actually ran (this fetch had a gap),
+    # so the pip location is now cached.
+    data = read_instruments(tmp_path)
+    assert "EUR_USD" in data["instruments"]
+
+    # Second, identical fetch must make zero requests at all. Count calls
+    # with a recording client rather than relying on an exception: the
+    # instrument-info lookup's catch-all swallows any exception a raising
+    # client would throw, so an exception-based assertion is vacuous here.
+    recorder = RecordingClient()
     second = fetch(
-        "EUR_USD",
-        "H1",
-        start,
-        end,
-        cache_dir=tmp_path,
-        client=RaisingClient(),
-        clock=lambda: 10**9,
+        "EUR_USD", "H1", start, end, cache_dir=tmp_path, client=recorder, clock=lambda: 10**9
     )
     assert second.pages == 0
     assert second.new_candles == 0
     assert second.covered == []
+    assert recorder.calls == []
+
+
+def test_a_fully_covered_fetch_makes_zero_requests_even_after_a_failed_lookup(tmp_path):
+    """B3: a failed instrument-info lookup on the first fetch must not be
+    retried on a later, fully covered fetch. Only a fetch that actually
+    downloads a gap may retry the lookup."""
+    rows = _series(0, 20, 3600)
+    start = 0
+    end = 20 * 3600
+
+    class FailingInstrumentInfoServer(FakeCandleServer):
+        def get_json(self, path, params=None):
+            if path == "/v3/accounts" or path.endswith("/instruments"):
+                raise RuntimeError("boom")
+            return super().get_json(path, params)
+
+    server = FailingInstrumentInfoServer(rows)
+    result = fetch(
+        "EUR_USD", "H1", start, end, cache_dir=tmp_path, client=server, clock=lambda: 10**9
+    )
+    assert result.new_candles == 20
+
+    data = read_instruments(tmp_path)
+    assert "EUR_USD" not in data["instruments"]
+
+    recorder = RecordingClient()
+    second = fetch(
+        "EUR_USD", "H1", start, end, cache_dir=tmp_path, client=recorder, clock=lambda: 10**9
+    )
+    assert second.pages == 0
+    assert second.new_candles == 0
+    assert recorder.calls == []
+
+
+def test_fetch_records_coverage_ending_at_an_incomplete_last_candle_then_retries(tmp_path):
+    """T3: the incomplete-candle coverage rule, tested through `fetch()`,
+    not just `fetch_candles()`. A `fetch()`-level mutant that recorded the
+    whole requested range as covered (instead of stopping at the
+    incomplete candle) would survive at the `fetch_candles` level alone,
+    since that level never calls `cache.store`.
+    """
+    rows = _series(0, 10, 3600)
+    incomplete_time = rows[-1][0] + 3600  # 10 * 3600
+
+    class IncompleteServer(FakeCandleServer):
+        def get_json(self, path, params=None):
+            body = super().get_json(path, params)
+            for c in body["candles"]:
+                if _parse_rfc3339(c["time"]) == incomplete_time:
+                    c["complete"] = False
+            return body
+
+    all_rows = [*rows, (incomplete_time, 1.2, 1.2002, 1.1998, 1.2001)]
+    server = IncompleteServer(all_rows)
+
+    result = fetch(
+        "EUR_USD",
+        "H1",
+        0,
+        incomplete_time + 3600,
+        cache_dir=tmp_path,
+        client=server,
+        clock=lambda: incomplete_time + 3600,
+    )
+    assert result.new_candles == 10  # the incomplete candle is never cached
+
+    loaded = load_candles(tmp_path, "EUR_USD", "H1", 0, incomplete_time)
+    assert len(loaded) == 10
+
+    # coverage.json ends exactly at the incomplete candle's time: the gap
+    # for the rest of the originally requested range starts there.
+    from fxbt.cache import missing_intervals
+
+    gaps = missing_intervals(tmp_path, "EUR_USD", "H1", 0, incomplete_time + 3600)
+    assert gaps == [
+        (np.datetime64(incomplete_time, "s"), np.datetime64(incomplete_time + 3600, "s"))
+    ]
+
+    # A follow-up fetch with a later clock re-requests exactly that gap,
+    # starting at `from` = the incomplete candle's time, includeFirst=true.
+    server.requests.clear()
+    fetch(
+        "EUR_USD",
+        "H1",
+        0,
+        incomplete_time + 3600,
+        cache_dir=tmp_path,
+        client=server,
+        clock=lambda: incomplete_time + 7200,
+    )
+    assert server.requests
+    assert server.requests[0]["includeFirst"] == "true"
+    assert _parse_rfc3339(server.requests[0]["from"]) == incomplete_time
 
 
 def test_fetch_of_an_extended_range_fetches_only_the_new_part(tmp_path):

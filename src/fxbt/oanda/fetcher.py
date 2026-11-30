@@ -212,7 +212,7 @@ def fetch_candles(
                 continue
             if t_s in seen_times:
                 continue
-            if t_s >= to_s:
+            if t_s < start_s or t_s >= to_s:
                 continue
             seen_times.add(t_s)
             mid = raw_candle["mid"]
@@ -322,9 +322,10 @@ def fetch(
     `fxbt fetch --to`.
 
     The instrument's `pipLocation` is looked up (and cached into
-    `<cache_dir>/oanda/instruments.json`) the first time this instrument
-    is fetched; later calls skip the lookup entirely, so a second,
-    fully cached `fetch()` call makes no requests at all.
+    `<cache_dir>/oanda/instruments.json`) the first time a fetch for this
+    instrument actually downloads at least one gap; a fully covered fetch
+    makes zero HTTP calls, even if an earlier lookup failed. The next
+    fetch that downloads new data retries the lookup.
     """
     validate_instrument_name(instrument)
     granularity_seconds(granularity)  # raises ValueError before any path is built
@@ -357,7 +358,7 @@ def fetch(
         covered.append((np.datetime64(gap_start_s, "s"), np.datetime64(result.coverage_end, "s")))
 
     existing_instruments = cache.read_instruments(cache_dir).get("instruments", {})
-    if instrument not in existing_instruments:
+    if gaps and instrument not in existing_instruments:
         info = _lookup_instrument_info(client, instrument, account_id=account_id)
         if info is not None:
             existing_instruments = dict(existing_instruments)

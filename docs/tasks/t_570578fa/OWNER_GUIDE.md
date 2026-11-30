@@ -23,7 +23,7 @@ python3 -m venv .venv
 .venv/bin/pytest -q
 ```
 
-You should see `688 passed`. Everything in this card runs entirely offline in automated
+You should see `694 passed`. Everything in this card runs entirely offline in automated
 tests — no real OANDA account or token is used anywhere in the test suite.
 
 To actually exercise it with your own real OANDA **demo** token (optional, not required for
@@ -37,7 +37,7 @@ export OANDA_API_TOKEN=<your demo token>
 You should see one line like:
 
 ```
-EUR_USD H1: 1 page(s), 168 new candle(s), covered [2024-01-01T00:00:00Z, 2024-01-08T00:00:00Z)
+EUR_USD H1: 1 page(s), about 120 new candle(s), covered [2024-01-01T00:00:00Z, 2024-01-08T00:00:00Z)
 ```
 
 Run the exact same command again — it should print:
@@ -48,6 +48,12 @@ EUR_USD H1: 0 page(s), 0 new candle(s), covered (already covered; 0 requests mad
 
 That second run proves the cache is actually being used (no new network calls for data you
 already have).
+
+> **Note (correction round 1, card t_e7e93321):** the 168 figure above originally counted a
+> full 24x7 week; FX is closed at the weekend, so a real EUR_USD H1 week is about 120 candles,
+> not 168. This has been corrected above. See `docs/tasks/t_e7e93321/OWNER_GUIDE.md` for the
+> fixes made in that round (B1, B2, B3 and test-hardening T1-T3 from the architect's decision
+> on PR #10).
 
 ## Step-by-step manual checks
 

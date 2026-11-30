@@ -134,6 +134,73 @@ def test_missing_required_flags_is_a_usage_error(capsys: pytest.CaptureFixture[s
     assert excinfo.value.code == 2
 
 
+class _CountingTransport(httpx.BaseTransport):
+    """Counts every request it would have sent; B1 requires exactly zero."""
+
+    def __init__(self) -> None:
+        self.request_count = 0
+
+    def handle_request(self, request: httpx.Request) -> httpx.Response:  # pragma: no cover
+        self.request_count += 1
+        raise AssertionError(f"no request should ever be sent, got {request.url}")
+
+
+def test_to_before_from_exits_2_with_no_traceback_and_no_requests(
+    monkeypatch: pytest.MonkeyPatch, tmp_path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """B1: an inverted range is a usage error (exit 2), not a traceback."""
+    monkeypatch.setenv("OANDA_API_TOKEN", CANARY_TOKEN)
+    transport = _CountingTransport()
+    rc = fetch_cmd.main(
+        [
+            "-i",
+            "EUR_USD",
+            "-g",
+            "H1",
+            "--from",
+            "2024-02-01",
+            "--to",
+            "2024-01-01",
+            "--cache-dir",
+            str(tmp_path),
+        ],
+        transport=transport,
+    )
+    assert rc == 2
+    captured = capsys.readouterr()
+    assert "Traceback" not in captured.err
+    assert "--from" in captured.err
+    assert "--to" in captured.err
+    assert transport.request_count == 0
+
+
+def test_future_from_exits_2_with_no_traceback_and_no_requests(
+    monkeypatch: pytest.MonkeyPatch, tmp_path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """B1: a `--from` in the future (with `--to` defaulting to now) is a
+    usage error (exit 2), not a traceback."""
+    monkeypatch.setenv("OANDA_API_TOKEN", CANARY_TOKEN)
+    transport = _CountingTransport()
+    rc = fetch_cmd.main(
+        [
+            "-i",
+            "EUR_USD",
+            "-g",
+            "H1",
+            "--from",
+            "2099-01-01",
+            "--cache-dir",
+            str(tmp_path),
+        ],
+        transport=transport,
+    )
+    assert rc == 2
+    captured = capsys.readouterr()
+    assert "Traceback" not in captured.err
+    assert "--from" in captured.err
+    assert transport.request_count == 0
+
+
 def test_config_flag_is_not_yet_implemented(
     monkeypatch: pytest.MonkeyPatch, tmp_path, capsys: pytest.CaptureFixture[str]
 ) -> None:

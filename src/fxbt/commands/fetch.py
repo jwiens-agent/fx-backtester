@@ -11,8 +11,11 @@ import argparse
 import logging
 import os
 import sys
+import time
 from collections.abc import Sequence
 from typing import Any
+
+import numpy as np
 
 from fxbt.instruments import validate_instrument_name
 from fxbt.oanda.client import (
@@ -123,6 +126,15 @@ def main(argv: Sequence[str] | None = None, *, transport: Any | None = None) -> 
         except (TypeError, ValueError) as exc:
             print(f"fxbt fetch: invalid --to {args.date_to!r}: {exc}", file=sys.stderr)
             return 2
+
+    # B1 (§3.11): a usage error, not a traceback: --to before --from, or a
+    # --from in the future, is caught here, before the client/token are
+    # built and before any request is made.
+    now = np.datetime64(int(time.time()), "s")
+    effective_end = min(end, now) if end is not None else now
+    if start >= effective_end:
+        print("fxbt fetch: --from must be before --to and not in the future", file=sys.stderr)
+        return 2
 
     for instrument in args.instruments:
         try:

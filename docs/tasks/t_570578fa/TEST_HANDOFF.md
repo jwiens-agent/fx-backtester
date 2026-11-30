@@ -17,7 +17,7 @@ python3 -m venv .venv
 ```
 
 Expected: `ruff check` reports "All checks passed!", `ruff format --check` reports every
-file already formatted, and `pytest -q` reports **688 passed** (no failures, no skips).
+file already formatted, and `pytest -q` reports **694 passed** (no failures, no skips).
 
 ## What T12 adds
 
@@ -34,17 +34,23 @@ Run just this task's new tests with:
 .venv/bin/pytest tests/oanda/test_fetcher.py tests/cli/test_fetch_cli.py -v
 ```
 
-Expected: **27 passed** (16 in `test_fetcher.py`, 11 in `test_fetch_cli.py`).
+Expected: **34 passed** (20 in `test_fetcher.py`, 14 in `test_fetch_cli.py`).
+
+> **Updated in correction round 1 (card t_e7e93321):** three real defects (B1, B2, B3) and
+> three vacuous/untested acceptance items (T1, T2, T3) from the architect's decision on PR #10
+> were fixed and now have real, mutant-killing tests. See
+> `docs/tasks/t_e7e93321/TEST_HANDOFF.md` for the full round-1 test list; the table below is
+> the original T12 list and is kept for history, with the superseded rows marked.
 
 | # | Test | Input | Expected result | AC covered |
 |---|---|---|---|---|
 | 1 | `test_pagination_over_12345_candles_gives_3_pages` | a fake server backed by 12,345 hourly candles | 3 pages; page 1 `includeFirst=true`, pages 2-3 `false`; each page's `from` equals the previous page's last candle time; every request has `count=5000`, `price=M`, the fixed alignment, and never a `to` param | T12 §3.8 pagination, request-parameter exactness |
 | 2 | `test_incomplete_last_candle_is_dropped_and_coverage_ends_there` | one incomplete trailing candle | that candle is excluded from the result; `coverage_end` equals its time | incomplete candles never cached |
-| 3 | `test_duplicates_on_page_boundary_are_removed` | a server that re-serves the cursor candle | the duplicate time appears only once in the result | dedup by time |
+| 3 | `test_duplicates_on_page_boundary_are_removed` **[superseded, round 1]** | a server that re-serves the cursor candle | the duplicate time appears only once in the result | dedup by time |
 | 4 | `test_candles_at_or_after_to_are_dropped` | candles past the requested `to` | only candles with `time < to` are kept | `to` clamp |
 | 5 | `test_pagination_error_against_a_server_that_never_advances` | a server that always returns the same 5000 candles | `PaginationError` is raised (does not loop forever) | page-bound guard |
 | 6 | `test_retries_happen_inside_pagination_on_a_503` | real `OandaClient` + a MockTransport failing once with 503 on page 2 | the fetch still succeeds, with exactly one retry sleep | retry occurs mid-pagination |
-| 7 | `test_fetch_stores_candles_and_a_second_identical_fetch_makes_zero_requests` | `fetch()` called twice with the same range | second call makes **zero** requests (its `client` raises `AssertionError` on any call) | cache reuse, "0 HTTP requests" |
+| 7 | `test_fetch_stores_candles_and_a_second_identical_fetch_makes_zero_requests` **[superseded, round 1 — see B3]** | `fetch()` called twice with the same range | second call makes **zero** requests (its `client` raises `AssertionError` on any call) | cache reuse, "0 HTTP requests" |
 | 8 | `test_fetch_of_an_extended_range_fetches_only_the_new_part` | a second `fetch()` call with a wider `[start, end)` | only the new gap is requested; its first `from` equals the old coverage end | incremental fetch |
 | 9 | `test_pip_location_is_looked_up_and_cached` | first fetch resolves `pipLocation`; second fetch's client raises on `/v3/accounts` and `/instruments` | `instruments.json` has `pipLocation=-4`; the second fetch still succeeds (no re-lookup) | pipLocation caching |
 | 10 | `test_account_id_unset_calls_accounts_first` | no `account_id` passed | `/v3/accounts` is called before `/v3/accounts/<id>/instruments` | account discovery order |
@@ -60,7 +66,7 @@ Expected: **27 passed** (16 in `test_fetcher.py`, 11 in `test_fetch_cli.py`).
 Also run, to confirm nothing else regressed:
 
 ```
-.venv/bin/pytest -q          # 688 passed
+.venv/bin/pytest -q          # 694 passed
 ```
 
 ## Edge cases and failure paths explicitly checked
