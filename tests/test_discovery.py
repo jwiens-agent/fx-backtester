@@ -1,0 +1,359 @@
+"""Tests for fxbt.discovery (docs/PLAN.md §8 T13, contract §3.11).
+
+Each test writes a tiny, throwaway `algos/*.py` file into a tmp_path
+fixture rather than depending on any fixed fixture directory, so the
+suite stays hermetic and each test's algos dir never leaks into
+another test.
+"""
+
+from __future__ import annotations
+
+import multiprocessing as mp
+import subprocess
+import sys
+
+import pytest
+
+from fxbt.discovery import (
+    BUILTIN_SOURCE,
+    AlgoRegistry,
+    DiscoveryError,
+    discover,
+    load_by_source,
+    validate_algo_name,
+)
+
+
+def _write(tmp_path, name: str, content: str):
+    path = tmp_path / "algos" / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(content)
+    return path
+
+
+# ---------------------------------------------------------------------------
+# Built-ins
+# ---------------------------------------------------------------------------
+
+
+def test_sma_cross_is_listed_as_builtin_with_defaults() -> None:
+    registry = discover()
+    assert "sma_cross" in registry
+    info = registry["sma_cross"]
+    assert info.source == BUILTIN_SOURCE
+    assert info.params == {"fast": 10, "slow": 30}
+    assert info.doc  # non-empty first docstring line
+
+
+def test_discover_with_no_algos_dir_returns_only_builtins() -> None:
+    registry = discover()
+    assert isinstance(registry, AlgoRegistry)
+    assert set(registry) == {"sma_cross"}
+    assert registry.errors == []
+
+
+def test_missing_algos_dir_is_fine(tmp_path) -> None:
+    registry = discover(tmp_path / "does_not_exist")
+    assert set(registry) == {"sma_cross"}
+    assert registry.errors == []
+
+
+# ---------------------------------------------------------------------------
+# User algorithms
+# ---------------------------------------------------------------------------
+
+
+def test_duck_typed_user_class_appears_with_its_file_path(tmp_path) -> None:
+    path = _write(
+        tmp_path,
+        "my_algo.py",
+        '"""A tiny test algorithm."""\n'
+        "class MyAlgo:\n"
+        "    def __init__(self, period=5):\n"
+        "        self.period = period\n"
+        "    def signals(self, candles):\n"
+        "        raise NotImplementedError\n",
+    )
+    registry = discover(tmp_path / "algos")
+    assert "my_algo" in registry
+    info = registry["my_algo"]
+    assert info.source == str(path)
+    assert info.params == {"period": 5}
+
+
+def test_user_class_name_attribute_is_used_as_registry_key(tmp_path) -> None:
+    _write(
+        tmp_path,
+        "custom.py",
+        "class Weird:\n" "    name = 'totally_custom'\n" "    def signals(self, candles): pass\n",
+    )
+    registry = discover(tmp_path / "algos")
+    assert "totally_custom" in registry
+    assert "weird" not in registry
+
+
+def test_on_candle_only_class_is_discovered(tmp_path) -> None:
+    _write(
+        tmp_path,
+        "per_candle.py",
+        "class PerCandle:\n" "    def on_candle(self, i, candles): return None\n",
+    )
+    registry = discover(tmp_path / "algos")
+    assert "per_candle" in registry
+
+
+def test_classes_imported_not_defined_in_a_user_file_are_not_listed(tmp_path) -> None:
+    """A user file that merely imports a class (e.g. a built-in) must not
+    register it a second time under that file's source path."""
+    _write(
+        tmp_path,
+        "reexport.py",
+        "from fxbt.examples.sma_cross import SmaCross\n",
+    )
+    registry = discover(tmp_path / "algos")
+    assert set(registry) == {"sma_cross"}
+    assert registry["sma_cross"].source == BUILTIN_SOURCE
+
+
+def test_private_file_is_skipped(tmp_path) -> None:
+    _write(
+        tmp_path,
+        "_private.py",
+        "class ShouldNotAppear:\n    def signals(self, candles): pass\n",
+    )
+    registry = discover(tmp_path / "algos")
+    assert set(registry) == {"sma_cross"}
+
+
+def test_private_class_name_is_skipped(tmp_path) -> None:
+    _write(
+        tmp_path,
+        "has_private_class.py",
+        "class _Hidden:\n    def signals(self, candles): pass\n"
+        "class Visible:\n    def signals(self, candles): pass\n",
+    )
+    registry = discover(tmp_path / "algos")
+    assert "visible" in registry
+    assert "_hidden" not in registry
+    assert "hidden" not in registry
+
+
+# ---------------------------------------------------------------------------
+# Duplicate names
+# ---------------------------------------------------------------------------
+
+
+def test_user_algorithm_reusing_a_builtin_name_errors_naming_both_sources(tmp_path) -> None:
+    path = _write(
+        tmp_path,
+        "dup.py",
+        "class Dup:\n    name = 'sma_cross'\n    def signals(self, candles): pass\n",
+    )
+    with pytest.raises(DiscoveryError) as excinfo:
+        discover(tmp_path / "algos")
+    message = str(excinfo.value)
+    assert "sma_cross" in message
+    assert BUILTIN_SOURCE in message
+    assert str(path) in message
+
+
+def test_duplicate_name_across_two_user_files_errors(tmp_path) -> None:
+    _write(tmp_path, "a.py", "class A:\n    name = 'shared'\n    def signals(self, c): pass\n")
+    _write(tmp_path, "b.py", "class B:\n    name = 'shared'\n    def signals(self, c): pass\n")
+    with pytest.raises(DiscoveryError, match="shared"):
+        discover(tmp_path / "algos")
+
+
+# ---------------------------------------------------------------------------
+# Broken user files: non-fatal, reported with path, others still list
+# ---------------------------------------------------------------------------
+
+
+def test_syntax_error_file_is_reported_with_path_others_still_list(tmp_path) -> None:
+    bad_path = _write(tmp_path, "broken.py", "def broken(\n")
+    _write(
+        tmp_path,
+        "good.py",
+        "class Good:\n    def signals(self, candles): pass\n",
+    )
+    registry = discover(tmp_path / "algos")
+    assert "good" in registry
+    assert "sma_cross" in registry
+    assert len(registry.errors) == 1
+    error = registry.errors[0]
+    assert error.path == str(bad_path)
+    assert error.message  # non-empty: carries the underlying exception text
+
+
+def test_import_error_file_is_reported_with_path_others_still_list(tmp_path) -> None:
+    bad_path = _write(tmp_path, "broken_import.py", "import this_module_does_not_exist\n")
+    registry = discover(tmp_path / "algos")
+    assert "sma_cross" in registry
+    assert [e.path for e in registry.errors] == [str(bad_path)]
+
+
+def test_two_broken_files_are_both_reported(tmp_path) -> None:
+    bad1 = _write(tmp_path, "broken1.py", "def broken(\n")
+    bad2 = _write(tmp_path, "broken2.py", "import nope_does_not_exist\n")
+    registry = discover(tmp_path / "algos")
+    assert {e.path for e in registry.errors} == {str(bad1), str(bad2)}
+
+
+# ---------------------------------------------------------------------------
+# Invalid algorithm names
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("bad_name", ["", "has space", "has-dash", "123start", "a/b", 5])
+def test_invalid_name_attribute_raises_discovery_error(tmp_path, bad_name) -> None:
+    if bad_name == "":
+        # cls.name = "" is falsy, so it falls through to the auto
+        # (always-valid) snake_case name instead of being validated as
+        # an explicit override; covered by validate_algo_name directly.
+        with pytest.raises(DiscoveryError):
+            validate_algo_name(bad_name)
+        return
+    _write(
+        tmp_path,
+        "bad_name.py",
+        f"class Weird:\n    name = {bad_name!r}\n    def signals(self, c): pass\n",
+    )
+    with pytest.raises(DiscoveryError):
+        discover(tmp_path / "algos")
+
+
+def test_validate_algo_name_accepts_identifiers() -> None:
+    assert validate_algo_name("sma_cross") == "sma_cross"
+    assert validate_algo_name("_private_ok") == "_private_ok"
+
+
+@pytest.mark.parametrize("bad", ["", "bad name", "bad-name", "1bad", None, 3.0, "a/b"])
+def test_validate_algo_name_rejects_bad_values(bad) -> None:
+    with pytest.raises(DiscoveryError):
+        validate_algo_name(bad)
+
+
+# ---------------------------------------------------------------------------
+# load_by_source
+# ---------------------------------------------------------------------------
+
+
+def test_load_by_source_builtin_returns_the_class() -> None:
+    from fxbt.examples.sma_cross import SmaCross
+
+    cls = load_by_source("sma_cross", BUILTIN_SOURCE)
+    assert cls is SmaCross
+
+
+def test_load_by_source_user_file_returns_the_class(tmp_path) -> None:
+    path = _write(
+        tmp_path,
+        "my_algo.py",
+        "class MyAlgo:\n    def signals(self, candles): pass\n",
+    )
+    cls = load_by_source("my_algo", str(path))
+    assert cls.__name__ == "MyAlgo"
+
+
+def test_load_by_source_unknown_name_in_builtin_raises() -> None:
+    with pytest.raises(DiscoveryError, match="no_such_algo"):
+        load_by_source("no_such_algo", BUILTIN_SOURCE)
+
+
+def test_load_by_source_missing_file_raises() -> None:
+    with pytest.raises(DiscoveryError):
+        load_by_source("sma_cross", "/no/such/file/at/all.py")
+
+
+def test_load_by_source_invalid_name_raises() -> None:
+    with pytest.raises(DiscoveryError):
+        load_by_source("not a valid name", BUILTIN_SOURCE)
+
+
+def _spawn_worker(queue) -> None:
+    try:
+        cls = load_by_source("sma_cross", BUILTIN_SOURCE)
+        queue.put(("ok", cls.__name__))
+    except Exception as exc:  # pragma: no cover - diagnostic path only
+        queue.put(("error", repr(exc)))
+
+
+def test_load_by_source_works_in_a_fresh_spawn_process() -> None:
+    """Architect carry-over note (b): the offline guard only patches the
+    in-process socket module (tests/conftest.py's autouse fixture), so a
+    real `spawn` subprocess is not covered by it. This test proves
+    `load_by_source` makes no network call on its own merits: it runs in
+    a brand-new interpreter with no mocked transport available at all,
+    and still succeeds without hanging or erroring on a network call.
+    """
+    ctx = mp.get_context("spawn")
+    queue = ctx.Queue()
+    process = ctx.Process(target=_spawn_worker, args=(queue,))
+    process.start()
+    try:
+        status, payload = queue.get(timeout=30)
+    finally:
+        process.join(timeout=10)
+    assert status == "ok", payload
+    assert payload == "SmaCross"
+
+
+def _spawn_worker_by_path(queue, source) -> None:
+    try:
+        cls = load_by_source("spawn_algo", source)
+        queue.put(("ok", cls.__name__))
+    except Exception as exc:  # pragma: no cover - diagnostic path only
+        queue.put(("error", repr(exc)))
+
+
+def test_load_by_source_user_file_works_in_a_fresh_spawn_process(tmp_path) -> None:
+    path = _write(
+        tmp_path,
+        "spawn_algo.py",
+        "class SpawnAlgo:\n    def signals(self, candles): pass\n",
+    )
+
+    ctx = mp.get_context("spawn")
+    queue = ctx.Queue()
+    process = ctx.Process(target=_spawn_worker_by_path, args=(queue, str(path)))
+    process.start()
+    try:
+        status, payload = queue.get(timeout=30)
+    finally:
+        process.join(timeout=10)
+    assert status == "ok", payload
+    assert payload == "SpawnAlgo"
+
+
+def test_load_by_source_subprocess_makes_no_network_call(tmp_path) -> None:
+    """Belt-and-suspenders: drive the exact code path through a real
+    `python -c` subprocess (not just mp.Process) and assert it exits 0
+    quickly, with no attempt to reach the network (which would hang or
+    fail loudly against a live socket with no server listening)."""
+    script = (
+        "from fxbt.discovery import load_by_source, BUILTIN_SOURCE\n"
+        "cls = load_by_source('sma_cross', BUILTIN_SOURCE)\n"
+        "assert cls.__name__ == 'SmaCross'\n"
+        "print('ok')\n"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", script],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "ok"
+
+
+# ---------------------------------------------------------------------------
+# AlgoRegistry
+# ---------------------------------------------------------------------------
+
+
+def test_algo_registry_is_a_plain_dict_subclass() -> None:
+    registry = discover()
+    assert isinstance(registry, dict)
+    assert list(registry.items())  # at least sma_cross
+    assert hasattr(registry, "errors")

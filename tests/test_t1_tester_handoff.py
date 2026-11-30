@@ -37,10 +37,15 @@ def test_module_version_matches_dunder() -> None:
 
 
 def test_stub_commands_write_only_to_stderr_with_empty_stdout() -> None:
-    # "fetch" is implemented as of T12, so it no longer prints the stub
-    # message; it still exits 2 (bare invocation is a usage error) with
-    # nothing on stdout, which is the behavior this test actually checks.
-    still_stubbed = ("run", "list-algos")
+    # "fetch" is implemented as of T12 and "list-algos" as of T13, so
+    # neither prints the stub message any more; "fetch" is still a
+    # usage error (exit 2) with nothing on stdout when given no
+    # arguments, which is the behavior this test actually checks.
+    # "list-algos" takes no required arguments any more (it lists the
+    # builtins), so it is checked separately in test_cli_list_algos.py
+    # instead of belonging in this stub-command loop. "run" remains
+    # stubbed.
+    still_stubbed = ("run",)
     for subcommand in ("fetch", *still_stubbed):
         result = subprocess.run(
             [sys.executable, "-m", "fxbt", subcommand],
