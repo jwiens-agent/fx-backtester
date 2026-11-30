@@ -13,9 +13,9 @@ will add real behavior to:
 - Three CLI subcommands (`fetch`, `run`, `list-algos`) that exist but are
   stubs for now — they just say "not implemented yet" and exit with code 2.
   Later tasks fill these in.
-- A test suite (currently 48 tests) that proves the scaffolding works, that
+- A test suite (currently 53 tests) that proves the scaffolding works, that
   tests can't accidentally make a real network call in common ways, and
-  that no real API token can ever sneak into the repo.
+  that the tests check tracked files for token-shaped strings.
 - A GitHub Actions CI workflow that lints and tests every pull request,
   on both Python 3.11 and 3.13.
 
@@ -37,7 +37,7 @@ Then look at:
 ```bash
 .venv/bin/fxbt --version        # should print 0.1.0
 .venv/bin/fxbt fetch            # should print "not implemented yet" and exit 2
-.venv/bin/pytest -q             # should print "48 passed"
+.venv/bin/pytest -q             # should print "53 passed"
 .venv/bin/ruff check .          # should print "All checks passed!"
 ```
 
@@ -48,7 +48,7 @@ Then look at:
    `.venv/bin/fxbt list-algos` → each should print `not implemented yet` to
    the terminal and exit with code 2 (`echo $?` right after to see the exit
    code).
-3. Run `.venv/bin/pytest -q` → expect `48 passed` with no failures.
+3. Run `.venv/bin/pytest -q` → expect `53 passed` with no failures.
 4. Run `.venv/bin/ruff check .` and `.venv/bin/ruff format --check .` →
    both should report success with no issues.
 5. Open the pull request on GitHub (#3) and look at the "Checks" tab once

@@ -21,7 +21,7 @@ All commands below assume that venv and that working directory.
 ```bash
 .venv/bin/pytest -q
 ```
-Expected: `48 passed`, no failures, no warnings about unraisable exceptions.
+Expected: `53 passed`, no failures, no warnings about unraisable exceptions.
 
 ```bash
 .venv/bin/ruff check .
@@ -119,22 +119,35 @@ both the repo-wide test and the new control tests.
 - **Regression check:** `test_no_tracked_file_contains_token_shaped_string`
   still scans every tracked file in the real repo and expects `[]`.
 
-### 7. Lazy public API tests (item 7)
+### 7. Lazy public API tests (item 7, revised in round 2 — see §7a)
 
 File: `tests/test_public_api_lazy.py`. All use `monkeypatch.setitem` on
-`sys.modules` with fake modules, plus `monkeypatch.delitem(fxbt.__dict__,
-name)` to clear any previously cached lookup.
+`sys.modules` with fake modules. Every test in this file runs wrapped by
+the autouse `_restore_fxbt_namespace` fixture (see §7a) instead of
+`monkeypatch.delitem` — round 1's `_fresh_lookup` leaked fakes into later
+tests and was removed in round 2.
 
 - (a) **Input:** fake `fxbt.instruments` module with
-  `resolve_pip_size = <sentinel>`.
-  **Expected:** `fxbt.pip_size is <sentinel>`.
-  **Covers:** `test_pip_size_resolves_through_the_alias`.
-- (b) **Input:** one fake module + sentinel attribute per §3.9 source
-  module, including `fxbt.oanda.fetcher` for `fetch`.
-  **Expected:** `getattr(fxbt, name) is sentinel` for each of 11 names.
+  `resolve_pip_size = <sentinel>`, name `pip_size`.
+  **Expected:** `getattr(fxbt, "pip_size") is <sentinel>` (resolved through
+  the alias, not a `pip_size` attribute on the fake module).
+  **Covers:** one case of
+  `test_lazy_name_resolves_to_its_source_module_attribute` (see (b)).
+- (b) **Input:** one fake module + sentinel attribute per `_LAZY_API`
+  entry (all **17** names from `src/fxbt/__init__.py` §3.9), including
+  `fxbt.oanda.fetcher` for `fetch` and the `resolve_pip_size` alias for
+  `pip_size`.
+  **Expected:** `getattr(fxbt, name) is sentinel` for each of the 17 names.
   **Covers:** `test_lazy_name_resolves_to_its_source_module_attribute`
-  (parametrized, 11 cases). The §3.9 mapping in `src/fxbt/__init__.py`
-  (`_LAZY_API`, `_ALIASES`) is unchanged.
+  (parametrized, 17 cases — up from 11 in round 1). The §3.9 mapping in
+  `src/fxbt/__init__.py` (`_LAZY_API`, `_ALIASES`) is unchanged; the test's
+  own `_ALL_LAZY_API_ENTRIES` list is a hardcoded, independent copy so a
+  mutation to the real mapping is actually caught.
+  **Manual mutant check:** edit `src/fxbt/__init__.py`'s `_LAZY_API` so
+  `"RunConfig": "batch"` (was `"config"`), re-run
+  `.venv/bin/pytest tests/test_public_api_lazy.py -q` — expect the
+  `RunConfig` parametrized case to **fail**. Revert the edit afterwards
+  (this file is frozen; do not leave the edit in place).
 - (c) **Input:** fake `fxbt.indicators` module.
   **Expected:** `fxbt.indicators is <that module object>` (not an
   attribute of it).
@@ -143,18 +156,81 @@ name)` to clear any previously cached lookup.
   **Expected:** raises `AttributeError`.
   **Covers:** `test_unknown_name_raises_attribute_error`.
 
-### 8. OWNER_GUIDE.md corrections (item 8)
+### 7a. Cache-restore fixture / leak probe (new in round 2)
+
+**Problem fixed:** `fxbt.__getattr__` caches whatever it resolves into
+`fxbt.__dict__` via `globals()[name] = value`. Round 1's
+`_fresh_lookup(monkeypatch, name)` called
+`monkeypatch.delitem(fxbt.__dict__, name, raising=False)` *before* the
+test accessed the name — when the name wasn't cached yet (the normal
+case), monkeypatch had nothing to record, so nothing restored it
+afterwards, and 13 fake sentinels (one per name touched) stayed cached on
+`fxbt` for the rest of the pytest session.
+
+**Fix:** `tests/test_public_api_lazy.py` now defines
+`_isolated_fxbt_namespace()`, a context manager that snapshots
+`fxbt.__dict__` on entry and, on exit, deletes any key added during the
+block and restores any key whose value changed. An autouse fixture,
+`_restore_fxbt_namespace`, wraps every test in the file with it, so no
+individual test has to opt in.
+
+- **Leak probe (regression test):** `test_isolation_helper_does_not_leak_faked_names`
+  asserts `"assert_no_lookahead" not in fxbt.__dict__` before using the
+  helper directly, injects a fake `fxbt.testing` module and accesses
+  `fxbt.assert_no_lookahead` *inside* the `with _isolated_fxbt_namespace():`
+  block, asserts the name IS cached inside the block, then asserts it is
+  gone again once the `with` block exits.
+  **Covers:** `test_isolation_helper_does_not_leak_faked_names`.
+- **Manual check — passes after the fix:** run the leak probe directly,
+  it must pass:
+  ```bash
+  .venv/bin/pytest tests/test_public_api_lazy.py::test_isolation_helper_does_not_leak_faked_names -q
+  ```
+  Expected: `1 passed`.
+- **Manual check — fails with the fixture removed:** temporarily delete
+  (or comment out) the `@pytest.fixture(autouse=True)` decorator and the
+  `_restore_fxbt_namespace` function in `tests/test_public_api_lazy.py`
+  (the leak probe calls `_isolated_fxbt_namespace` directly, so it still
+  exercises the helper itself — to see the *autouse* fixture's absence
+  cause a real cross-test leak instead, append a temporary probe function
+  at the end of the file:
+  ```python
+  def test_zz_probe_no_lazy_name_left_cached():
+      import fxbt as _fxbt
+      leaked = [n for n in [*(_e[0] for _e in _ALL_LAZY_API_ENTRIES), "indicators"]
+                if n in _fxbt.__dict__]
+      assert leaked == []
+  ```
+  then run:
+  ```bash
+  .venv/bin/pytest tests/test_public_api_lazy.py -q
+  ```
+  **Expected with the autouse fixture removed:** `test_zz_probe_...` fails,
+  listing leaked names (e.g. `['Candles', 'Signals', ..., 'pip_size']`).
+  **Expected with the autouse fixture restored:** the same probe passes
+  (`leaked == []`). Remove the temporary probe function and restore the
+  fixture afterwards — this file must not carry the probe or the removal
+  in the committed version.
+
+### 8. OWNER_GUIDE.md corrections (item 8, updated again in round 2)
 
 File: `docs/tasks/t_9f3114e9/OWNER_GUIDE.md`.
 
-- Lines 16, 40, 51: test count updated from `12` to `48` (the new total
-  after this round).
+- Lines 16, 40, 51: test count updated, most recently to `53` (the real
+  total after this round).
+- Lines 17-18: the "no real API token can ever sneak into the repo" claim
+  is reworded to "the tests check tracked files for token-shaped strings".
 - The "tests can never accidentally make a real network call" claim is
   reworded (near line 93) to state the guard's actual scope: in-process
   `socket.connect`, `connect_ex`, `create_connection` and `getaddrinfo` to
   non-loopback hosts are blocked; loopback is allowed; `sendto`/UDP is not
   guarded; subprocesses are not covered at all.
-  **Verify:** `grep -n "48 passed\|network access\|subprocess" docs/tasks/t_9f3114e9/OWNER_GUIDE.md`.
+  **Verify:** `grep -n "53 passed\|network access\|subprocess\|token-shaped" docs/tasks/t_9f3114e9/OWNER_GUIDE.md`.
+- `docs/tasks/t_608fe188/OWNER_GUIDE.md` lines 37-40 now state the exact
+  lazy-API coverage (all 17 `_LAZY_API` names + `indicators` + the
+  unknown-name case, each isolated by the round-2 fixture) instead of the
+  round-1 overclaim ("locked in now" when only 11 of 17 were covered).
+  **Verify:** `grep -n "53 passed\|17\b" docs/tasks/t_608fe188/OWNER_GUIDE.md`.
 
 ## Edge cases / failure paths already covered
 
@@ -178,7 +254,7 @@ File: `docs/tasks/t_9f3114e9/OWNER_GUIDE.md`.
 ```bash
 .venv/bin/pytest -q
 ```
-Expected: **48 passed**.
+Expected: **53 passed**.
 
 CI: check `gh api "repos/jwiens-agent/fx-backtester/actions/runs?head_sha=<exact head SHA>"`
 for `lint`, `test (3.11)`, `test (3.13)`, `ci` all green.

@@ -39,8 +39,37 @@ round fixes all 8 on top of T1, without reopening PR #3 or touching
    mapping and the special-cased `fxbt.indicators` and unknown-name
    behavior are all locked in now, before this file is frozen.
 8. The T1 owner guide said "12 passed" and overclaimed "tests can never
-   make a real network call." Updated the count to 48 and reworded the
+   make a real network call." Updated the count and reworded the
    claim to state exactly what the guard covers and does not cover.
+
+### Round 2: lazy-API test isolation (this round)
+
+The round-1 lazy-API tests left fake sentinel objects cached on the
+`fxbt` module after they ran, because `_fresh_lookup` tried to clear a
+cache entry that did not exist yet, so `monkeypatch` had nothing to
+restore. Fixed in `tests/test_public_api_lazy.py`:
+
+- Replaced `_fresh_lookup` with `_isolated_fxbt_namespace`, a
+  context-manager helper that snapshots `fxbt.__dict__` before each test
+  and, on exit, deletes any key the test added and restores any key whose
+  value changed. An autouse fixture (`_restore_fxbt_namespace`) applies it
+  to every test in the file automatically.
+- Added `test_isolation_helper_does_not_leak_faked_names`, a regression
+  test that faults a name through a fake module inside the helper and then
+  asserts the name is gone from `fxbt.__dict__` once the helper exits.
+- **Exact coverage now:** all 17 `_LAZY_API` entries from
+  `src/fxbt/__init__.py` §3.9 are parametrized and individually isolated
+  (`pip_size` through the `resolve_pip_size` alias), plus the
+  `fxbt.indicators`-is-the-module-object test and the unknown-name →
+  `AttributeError` test. Every one of the 19 test cases runs with the
+  snapshot/restore fixture around it, so none can leak into another test
+  or into any later test file in the same pytest session.
+- Removed `tests/test_cli.py::test_mutant_forwarding_empty_argv_is_caught`
+  (a tautology: it never called `cli`, and the real forwarding test
+  already kills that mutant).
+- `src/fxbt/cli.py:23-24`'s comment now cites the architect decision D1 on
+  PR #3 (comment 7273187732) instead of the unrelated "docs/PLAN.md design
+  note D1".
 
 ## How to run it on the Mac
 
@@ -53,7 +82,7 @@ python3 -m venv .venv
 Then:
 
 ```bash
-.venv/bin/pytest -q             # expect "48 passed"
+.venv/bin/pytest -q             # expect "53 passed"
 .venv/bin/ruff check .          # expect "All checks passed!"
 .venv/bin/ruff format --check . # expect no diffs
 ```
@@ -71,7 +100,7 @@ Then:
 4. `.venv/bin/fxbt --version` → still prints `0.1.0`, exit `0`.
 5. `.venv/bin/fxbt --help` → still lists `fetch`, `run`, `list-algos`
    under "positional arguments", exit `0`.
-6. `.venv/bin/pytest -q` → `48 passed`.
+6. `.venv/bin/pytest -q` → `53 passed`.
 7. On GitHub, open PR #3's "Checks" tab at this round's head commit →
    expect `lint`, `test (3.11)`, `test (3.13)`, `ci` all green.
 

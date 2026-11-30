@@ -72,20 +72,6 @@ def test_exact_argv_is_forwarded_and_nonzero_rc_passes_through(
     assert rc == 7
 
 
-def test_mutant_forwarding_empty_argv_is_caught() -> None:
-    """Directly demonstrates that the previous test would fail against the
-    'forwards [] instead of the remaining argv' mutant, by simulating that
-    mutant's behavior and asserting the mismatch it would produce."""
-    spy = _Spy(rc=7)
-    # Simulate what the mutant would do: call main([]) instead of the real
-    # forwarded argv.
-    mutant_rc = spy.main([])
-    assert spy.calls == [[]]
-    # This does NOT equal what the real forwarding test expects.
-    assert spy.calls != [["-i", "EUR_USD", "-g", "H1"]]
-    assert mutant_rc == 7
-
-
 def test_root_help_still_works(capsys: pytest.CaptureFixture[str]) -> None:
     with pytest.raises(SystemExit) as exc_info:
         cli.main(["--help"])

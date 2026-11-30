@@ -21,9 +21,9 @@ def _build_parser() -> argparse.ArgumentParser:
     subparsers = parser.add_subparsers(dest="command")
 
     # add_help=False: each subcommand's own module handles -h/--help itself
-    # (see docs/PLAN.md design note D1). Without this, argparse's own
-    # option-less stub subparser would intercept --help/-h and never call
-    # the command module at all.
+    # (architect decision D1, PR #3 comment 7273187732). Without this,
+    # argparse's own option-less stub subparser would intercept --help/-h
+    # and never call the command module at all.
     fetch_parser = subparsers.add_parser(
         "fetch", help="Download candles into the cache.", add_help=False
     )
