@@ -187,6 +187,27 @@ def test_oanda_batch_writes_4_run_dirs_and_summary_files_csv_equals_json(tmp_pat
             else:
                 assert csv_value == str(json_value)
 
+    # Architect carry-over (2): the summary row's pip-valued stats must be
+    # the exact same round6-rounded numbers run.json carries for that run
+    # (not merely "close enough" -- bit-for-bit, since both come from the
+    # same fxbt.report.fmt.round6 call on the same underlying value).
+    pip_keys = (
+        "total_pips",
+        "max_drawdown_pips",
+        "avg_win",
+        "avg_loss",
+        "best_trade",
+        "worst_trade",
+    )
+    for json_row in json_rows:
+        run_json_path = out / "runs" / json_row["run_id"] / "run.json"
+        run_payload = json.loads(run_json_path.read_text(encoding="utf-8"))
+        run_stats = run_payload["stats"]
+        for key in pip_keys:
+            assert json_row[key] == run_stats[key], f"{json_row['run_id']}.{key}"
+        assert json_row["win_rate"] == run_stats["win_rate"]
+        assert json_row["profit_factor"] == run_stats["profit_factor"]
+
 
 def test_usd_jpy_run_meta_pip_size_is_0_01(tmp_path) -> None:
     config = _cfg(
@@ -232,6 +253,25 @@ def test_missing_coverage_without_offline_fetches_only_the_gaps(tmp_path) -> Non
     # Re-running the identical config must not re-fetch anything.
     result = run_batch(config, tmp_path / "batch2", transport=_FailingTransport())
     assert result.had_error is False
+
+
+def test_offline_true_with_full_coverage_already_cached_succeeds_with_no_requests(
+    tmp_path,
+) -> None:
+    """`offline=True` must only refuse *missing* coverage; a config whose
+    data is already fully cached succeeds exactly as it would without
+    `offline=True` (0 requests, 0 errors)."""
+    config = _cfg(
+        algorithms=[AlgorithmConfig(name="sma_cross", params={"fast": 5, "slow": 10})],
+        instruments=("EUR_USD",),
+        data=DataConfig(source="oanda"),
+        cache_dir=str(tmp_path / "cache"),
+    )
+    run_batch(config, tmp_path / "batch1", transport=httpx.MockTransport(_oanda_success_handler))
+
+    result = run_batch(config, tmp_path / "batch2", offline=True, transport=_FailingTransport())
+    assert result.had_error is False
+    assert result.rows[0]["status"] == "ok"
 
 
 def test_offline_with_missing_coverage_raises_coverage_error_listing_ranges(tmp_path) -> None:
