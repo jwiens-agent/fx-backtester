@@ -13,9 +13,9 @@ will add real behavior to:
 - Three CLI subcommands (`fetch`, `run`, `list-algos`) that exist but are
   stubs for now — they just say "not implemented yet" and exit with code 2.
   Later tasks fill these in.
-- A test suite (currently 12 tests) that proves the scaffolding works, that
-  tests can never accidentally make a real network call, and that no real
-  API token can ever sneak into the repo.
+- A test suite (currently 48 tests) that proves the scaffolding works, that
+  tests can't accidentally make a real network call in common ways, and
+  that no real API token can ever sneak into the repo.
 - A GitHub Actions CI workflow that lints and tests every pull request,
   on both Python 3.11 and 3.13.
 
@@ -37,7 +37,7 @@ Then look at:
 ```bash
 .venv/bin/fxbt --version        # should print 0.1.0
 .venv/bin/fxbt fetch            # should print "not implemented yet" and exit 2
-.venv/bin/pytest -q             # should print "12 passed"
+.venv/bin/pytest -q             # should print "48 passed"
 .venv/bin/ruff check .          # should print "All checks passed!"
 ```
 
@@ -48,7 +48,7 @@ Then look at:
    `.venv/bin/fxbt list-algos` → each should print `not implemented yet` to
    the terminal and exit with code 2 (`echo $?` right after to see the exit
    code).
-3. Run `.venv/bin/pytest -q` → expect `12 passed` with no failures.
+3. Run `.venv/bin/pytest -q` → expect `48 passed` with no failures.
 4. Run `.venv/bin/ruff check .` and `.venv/bin/ruff format --check .` →
    both should report success with no issues.
 5. Open the pull request on GitHub (#3) and look at the "Checks" tab once
@@ -90,4 +90,10 @@ Then look at:
   interpreter available in this environment); Python 3.11 is only verified
   by CI's test matrix, not by a local run.
 - No real OANDA token or network call is exercised anywhere in this task —
-  there's nothing to fetch yet.
+  there's nothing to fetch yet. The offline guard in `tests/conftest.py`
+  blocks in-process `socket.connect`, `connect_ex`, `create_connection`
+  and `getaddrinfo` to any non-loopback host during the pytest run;
+  loopback (`127.0.0.1`/`::1`/`localhost`) is allowed through. `sendto`/UDP
+  is not guarded (nothing in the plan uses it yet), and child processes
+  started with `subprocess` are not covered by this guard at all — a
+  subprocess-based test could still make a real network call.

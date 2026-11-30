@@ -31,6 +31,7 @@ def _block_real_network(monkeypatch: pytest.MonkeyPatch) -> None:
     """
 
     real_connect = socket.socket.connect
+    real_connect_ex = socket.socket.connect_ex
     real_create_connection = socket.create_connection
     real_getaddrinfo = socket.getaddrinfo
 
@@ -38,6 +39,11 @@ def _block_real_network(monkeypatch: pytest.MonkeyPatch) -> None:
         if _is_loopback(address):
             return real_connect(self, address, *args, **kwargs)
         raise OSError(f"network access blocked in tests: connect to {address!r}")
+
+    def guarded_connect_ex(self: socket.socket, address: object, *args: object, **kwargs: object):
+        if _is_loopback(address):
+            return real_connect_ex(self, address, *args, **kwargs)
+        raise OSError(f"network access blocked in tests: connect_ex to {address!r}")
 
     def guarded_create_connection(address: object, *args: object, **kwargs: object):
         if _is_loopback(address):
@@ -50,5 +56,6 @@ def _block_real_network(monkeypatch: pytest.MonkeyPatch) -> None:
         raise OSError(f"network access blocked in tests: getaddrinfo for {host!r}")
 
     monkeypatch.setattr(socket.socket, "connect", guarded_connect)
+    monkeypatch.setattr(socket.socket, "connect_ex", guarded_connect_ex)
     monkeypatch.setattr(socket, "create_connection", guarded_create_connection)
     monkeypatch.setattr(socket, "getaddrinfo", guarded_getaddrinfo)

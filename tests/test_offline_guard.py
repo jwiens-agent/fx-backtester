@@ -12,20 +12,30 @@ def test_real_socket_connect_is_blocked() -> None:
     sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     sock.settimeout(1)
     try:
-        with pytest.raises(OSError):
+        with pytest.raises(OSError, match="network access blocked in tests"):
             sock.connect(("example.com", 80))
     finally:
         sock.close()
 
 
 def test_real_getaddrinfo_is_blocked() -> None:
-    with pytest.raises(OSError):
+    with pytest.raises(OSError, match="network access blocked in tests"):
         socket.getaddrinfo("example.com", 80)
 
 
 def test_real_create_connection_is_blocked() -> None:
-    with pytest.raises(OSError):
+    with pytest.raises(OSError, match="network access blocked in tests"):
         socket.create_connection(("example.com", 80), timeout=1)
+
+
+def test_real_connect_ex_is_blocked() -> None:
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    sock.settimeout(1)
+    try:
+        with pytest.raises(OSError, match="network access blocked in tests"):
+            sock.connect_ex(("example.com", 80))
+    finally:
+        sock.close()
 
 
 def test_loopback_connect_is_not_blocked() -> None:

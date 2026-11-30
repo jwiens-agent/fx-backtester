@@ -20,13 +20,21 @@ def _build_parser() -> argparse.ArgumentParser:
 
     subparsers = parser.add_subparsers(dest="command")
 
-    fetch_parser = subparsers.add_parser("fetch", help="Download candles into the cache.")
+    # add_help=False: each subcommand's own module handles -h/--help itself
+    # (see docs/PLAN.md design note D1). Without this, argparse's own
+    # option-less stub subparser would intercept --help/-h and never call
+    # the command module at all.
+    fetch_parser = subparsers.add_parser(
+        "fetch", help="Download candles into the cache.", add_help=False
+    )
     fetch_parser.set_defaults(_module="fetch")
 
-    run_parser = subparsers.add_parser("run", help="Run a backtest batch.")
+    run_parser = subparsers.add_parser("run", help="Run a backtest batch.", add_help=False)
     run_parser.set_defaults(_module="run")
 
-    list_algos_parser = subparsers.add_parser("list-algos", help="List available algorithms.")
+    list_algos_parser = subparsers.add_parser(
+        "list-algos", help="List available algorithms.", add_help=False
+    )
     list_algos_parser.set_defaults(_module="list_algos")
 
     return parser
@@ -38,6 +46,8 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     module_name = getattr(args, "_module", None)
     if module_name is None:
+        if extra:
+            parser.error(f"unrecognized arguments: {' '.join(extra)}")
         parser.print_help(sys.stderr)
         return 2
 
