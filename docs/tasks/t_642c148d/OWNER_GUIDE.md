@@ -25,7 +25,7 @@ python3 -m venv .venv
 .venv/bin/pytest -q
 ```
 
-Expected: `1001 passed`.
+Expected: `1007 passed`.
 
 To actually see a report, the quickest way (no OANDA token needed) is a short Python session
 using the synthetic data generator already in the repo:
@@ -90,12 +90,13 @@ to yourself it's really offline — the page still renders fully.
   There is no end-to-end "run a real backtest from the command line and look at the report"
   check yet; the check above uses the Python API directly.
 - The acceptance text names "a 1M-candle, about 50k-trade run" for the decimation check. The
-  automated test uses a 60k-candle / ~30k-trade run instead (fast enough for the normal test
-  suite, well above the 4000-point decimation threshold) plus a separate 100,000-point direct
-  test of the decimation function itself, which is where the literal "≤ 4000" cap is checked
-  at full acceptance-text scale. Nobody has run this against an actual 1,000,000-candle
-  backtest and eyeballed the output file; if you want that exact scale confirmed, say so and
-  it's a 2-minute follow-up using `fxbt.synthetic_candles(n=1_000_000, ...)`.
+  automated test uses a 60k-candle / 15,000-trade run instead (fast enough for the normal
+  test suite, well above the 4000-point decimation threshold) plus a separate 100,000-point
+  direct test of the decimation function itself, which is where the literal "≤ 4000" cap is
+  checked at full acceptance-text scale. The reviewer did run the literal 1,000,000-candle
+  scale during review (correction round 1): 14,614 trades, 3,654 chart points, write time
+  0.45s, valid HTML output. If you want that exact scale run again locally, it's a 2-minute
+  follow-up using `fxbt.synthetic_candles(n=1_000_000, ...)`.
 - `profit_factor` is displayed to 2 decimal places; §3.13 does not specify a digit count for
   it (only for pips, prices and `win_rate`), so 2 was chosen as a reasonable default. If you
   want a different precision, it's a one-line change in `fmt.fmt_profit_factor`.

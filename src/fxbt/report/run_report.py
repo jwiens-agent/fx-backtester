@@ -94,6 +94,19 @@ _ROUND6_FIELDS = (
     "cum_pips",
 )
 
+# Pip-valued keys in the §3.6 stats dict that get the same §3.13
+# round(x, 6) treatment before they reach run.json/report.html.
+# `win_rate` and `profit_factor` are ratios, not pip values, so they
+# are deliberately excluded (decision T9-D1).
+_STATS_ROUND6_KEYS = (
+    "total_pips",
+    "max_drawdown_pips",
+    "avg_win",
+    "avg_loss",
+    "best_trade",
+    "worst_trade",
+)
+
 _TRADE_TABLE_LIMIT = 500
 
 
@@ -231,12 +244,27 @@ def _write_equity_csv(path: Path, time_arr: np.ndarray, cum_pips: np.ndarray) ->
         writer = csv.writer(f)
         writer.writerow(["time", "cum_pips"])
         for t, v in zip(time_arr, cum_pips, strict=True):
-            # Full precision, unrounded (D2): equity.csv must match
-            # equity_curve exactly, not the §3.13 round(x, 6) view used
-            # for trades.csv/run.json. `repr` round-trips a Python float
-            # exactly (`float(repr(x)) == x`), which plain `str` also
-            # does on Python 3, but `repr` makes that guarantee explicit.
-            writer.writerow([to_iso(t), repr(float(v))])
+            # §3.13: "Pip values and prices are rounded once with
+            # round(x, 6) before serialization, so float noise such as
+            # 19.999999998 does not appear." equity.csv is no exception
+            # (D2 only says no extra carry-forward row is added here,
+            # not that this file skips the rounding rule); the row
+            # count and times still match equity_curve exactly.
+            writer.writerow([to_iso(t), repr(fmt.round6(float(v)))])
+
+
+def _round_stats(stats: dict) -> dict:
+    """Return a *copy* of `stats` with the pip-valued keys rounded once
+    (§3.13's round(x, 6) serialization rule), applied before the dict
+    is handed to either run.json or report.html so the two can never
+    disagree. `None` (the "no trades"/"no wins" null case) passes
+    through unchanged. The caller's `stats` dict is never mutated.
+    """
+    rounded = dict(stats)
+    for key in _STATS_ROUND6_KEYS:
+        if key in rounded:
+            rounded[key] = fmt.round6(rounded[key])
+    return rounded
 
 
 def _run_json_payload(meta: dict, params: dict, stats: dict, trades: list[dict]) -> dict:
@@ -352,10 +380,8 @@ def _render_html(
     trades: list[dict],
     time_arr: np.ndarray,
     cum_pips: np.ndarray,
+    instrument: str,
 ) -> str:
-    instrument = meta.get("instrument")
-    if not isinstance(instrument, str):
-        instrument = "EUR_USD"
     run_id = meta.get("run_id", "")
     svg = render_equity_svg(time_arr, cum_pips)
     parts = [
@@ -411,26 +437,40 @@ def write_run_report(
     _check_json_safe(meta, "meta")
     _check_json_safe(params, "params")
 
-    run_dir_path.mkdir(parents=True, exist_ok=True)
+    # R2 (§3.13): round the pip-valued stats keys once, on a copy, and
+    # feed that same rounded dict to both run.json and report.html so
+    # they can never disagree. win_rate/profit_factor stay unrounded.
+    stats_out = _round_stats(stats)
 
     trades = _build_trades(result)
     time_arr, cum_pips = equity_curve(result)
+    instrument = result.candles.instrument
 
+    # Build every output in memory *before* touching the filesystem
+    # (m1): a bad meta/params/stats value (NaN/Infinity, or something
+    # json.dumps cannot serialize at all, e.g. a numpy scalar, a Path,
+    # a datetime) raises here, before any file -- not even a truncated
+    # run.json -- has been written.
+    payload = _run_json_payload(meta, params, stats_out, trades)
+    # allow_nan=False: a NaN/Infinity anywhere in meta/params/stats
+    # raises here instead of producing the invalid JSON tokens
+    # NaN/Infinity/-Infinity (not valid JSON, and not what any
+    # consumer of run.json would expect).
+    json_text = json.dumps(payload, indent=2, allow_nan=False) + "\n"
+    html_text = _render_html(
+        meta=meta,
+        params=params,
+        stats=stats_out,
+        trades=trades,
+        time_arr=time_arr,
+        cum_pips=cum_pips,
+        instrument=instrument,
+    )
+
+    run_dir_path.mkdir(parents=True, exist_ok=True)
     _write_trades_csv(run_dir_path / "trades.csv", trades)
     _write_equity_csv(run_dir_path / "equity.csv", time_arr, cum_pips)
-
-    payload = _run_json_payload(meta, params, stats, trades)
-    with (run_dir_path / "run.json").open("w", encoding="utf-8") as f:
-        # allow_nan=False: a NaN/Infinity anywhere in meta/params/stats
-        # raises here instead of writing the invalid JSON tokens
-        # NaN/Infinity/-Infinity (not valid JSON, and not what any
-        # consumer of run.json would expect).
-        json.dump(payload, f, indent=2, allow_nan=False)
-        f.write("\n")
-
-    html_text = _render_html(
-        meta=meta, params=params, stats=stats, trades=trades, time_arr=time_arr, cum_pips=cum_pips
-    )
+    (run_dir_path / "run.json").write_text(json_text, encoding="utf-8")
     (run_dir_path / "report.html").write_text(html_text, encoding="utf-8")
 
     return run_dir_path
