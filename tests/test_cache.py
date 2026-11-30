@@ -260,6 +260,61 @@ def test_store_upgrades_a_null_alignment_to_the_fixed_constant(tmp_path: Path) -
     assert on_disk["alignment"] == ALIGNMENT
 
 
+def test_store_upgrade_preserves_existing_coverage_and_merges_new_range(
+    tmp_path: Path,
+) -> None:
+    """Independent tester check: the null->constant upgrade (M1 point 2)
+    must not be a standalone, data-losing rewrite. Build a *real* cache
+    with an actual shard and non-empty `intervals` the normal way, then
+    downgrade the coverage file to the old null format by hand (as if it
+    had been written by a pre-M1 build), and confirm that the next
+    `store()` call both upgrades price/alignment *and* correctly merges a
+    new adjacent range on top of the existing one, without losing or
+    corrupting the data that was already on disk.
+    """
+    base = 1_700_000_000
+    first = _hourly_candles(base, 3)  # hours 0..2
+    covered_first = (np.datetime64(base, "s"), np.datetime64(base + 3 * 3600, "s"))
+    store(tmp_path, "EUR_USD", "H1", first, covered=covered_first)
+
+    dataset_dir = tmp_path / "oanda" / "EUR_USD" / "H1"
+    coverage_path = dataset_dir / "coverage.json"
+    on_disk_before = json.loads(coverage_path.read_text())
+    assert on_disk_before["price"] == PRICE
+    assert on_disk_before["alignment"] == ALIGNMENT
+
+    # Simulate a pre-M1 cache: null out price/alignment but keep the real
+    # shard and intervals exactly as they were just written.
+    on_disk_before["price"] = None
+    on_disk_before["alignment"] = None
+    coverage_path.write_text(json.dumps(on_disk_before))
+
+    second = _hourly_candles(base + 3 * 3600, 2)  # hours 3..4, adjacent
+    covered_second = (
+        np.datetime64(base + 3 * 3600, "s"),
+        np.datetime64(base + 5 * 3600, "s"),
+    )
+    store(tmp_path, "EUR_USD", "H1", second, covered=covered_second)
+
+    on_disk_after = json.loads(coverage_path.read_text())
+    assert on_disk_after["price"] == PRICE
+    assert on_disk_after["alignment"] == ALIGNMENT
+    # The two adjacent intervals must merge into one, not be dropped or
+    # duplicated by the upgrade path.
+    assert on_disk_after["intervals"] == [[base, base + 5 * 3600]]
+
+    loaded = load_candles(
+        tmp_path,
+        "EUR_USD",
+        "H1",
+        np.datetime64(base, "s"),
+        np.datetime64(base + 5 * 3600, "s"),
+    )
+    assert len(loaded.time) == 5
+    assert np.array_equal(loaded.time[:3], first.time)
+    assert np.array_equal(loaded.time[3:], second.time)
+
+
 def test_store_rejects_a_mismatched_alignment_before_writing_any_shard(
     tmp_path: Path,
 ) -> None:
