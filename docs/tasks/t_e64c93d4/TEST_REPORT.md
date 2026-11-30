@@ -152,14 +152,26 @@ independent suites.
 
 ## Issues found
 
-None that block. No handoff step was unclear or produced an unexpected
-result; every command in TEST_HANDOFF.md and OWNER_GUIDE.md reproduced
-exactly as documented. The only wrinkle was cosmetic: the mutation in
-step 2 of the handoff manifests as a wrongly-*raised* `DiscoveryError`
-(a name collision) rather than a silently-changed registry, which is
-still a correctness bug the mutant introduces but is worth noting for
-whoever reads the handoff's wording literally — the automated test now
-accepts either manifestation.
+One issue found and fixed during this review (in the tester's own new test
+file, not in application code): `test_frozen_file_matches_origin_main`
+initially assumed `origin/main` is always resolvable via `git diff
+origin/main...HEAD`, which holds in this local worktree (full clone) but
+not in the project's CI runner (`actions/checkout@v4` with the default
+`fetch-depth: 1`, which fetches only the PR head commit and creates no
+`origin/main` ref at all) — this caused `test (3.11)` to fail on push with
+`fatal: bad revision 'origin/main...HEAD'`. Fixed by skipping that
+parametrized check (with an explicit, non-silent skip reason) when
+`origin/main` is not resolvable, while still running it for real locally
+(verified by deleting the local `origin/main` ref, confirming the 7 cases
+skip cleanly instead of erroring, then restoring the ref with `git fetch
+origin main` and re-running the full suite). No handoff step itself was
+unclear or produced an unexpected result; every command in
+TEST_HANDOFF.md and OWNER_GUIDE.md reproduced exactly as documented. The
+only wrinkle in the handoff's own wording: the mutation in step 2 manifests
+as a wrongly-*raised* `DiscoveryError` (a name collision) rather than a
+silently-changed registry, which is still the correctness bug the mutant
+introduces but worth noting for whoever reads the handoff's wording
+literally — the automated test now accepts either manifestation.
 
 ## Verdict
 
