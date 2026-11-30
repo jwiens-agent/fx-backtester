@@ -51,7 +51,9 @@ python3 -m venv .venv
 .venv/bin/pytest -q
 ```
 
-Expect: lint clean, `611 passed`.
+Expect: lint clean, `618 passed` (developer count on this round's head;
+the tester adds further tests on top of this, so the exact count on the
+PR's final head may be higher — see `TEST_REPORT.md` for that number).
 
 ## Step-by-step manual checks (what to look at, and what you should see)
 
@@ -136,12 +138,14 @@ root:
 - This task does not touch the network or OANDA at all — the fetcher that
   actually downloads candles and calls `store()` for real is T12, not yet
   built. Everything here is exercised with hand-built `Candles` objects.
-- `coverage.json`'s `price`/`alignment` fields exist in the file format
-  (per §3.7) but this task leaves them `null`/`"M"` by default since no
-  caller populates them yet; T12's fetcher is expected to pass real values
-  through `store()` once it exists (the function signature already has
-  room for this without a breaking change, but no param for it was added
-  speculatively — keeping the T11 diff to only what the contract asks for).
+- `coverage.json`'s `price`/`alignment` fields are written as the fixed
+  §3.8 constants (`price="M"`, the daily/weekly alignment dict) on every
+  `store()` call, not left `null`. An existing file with a *different*
+  alignment makes `store()` raise `ValueError` naming the file, before any
+  shard is written, so a cache can never silently merge data recorded
+  under a different alignment. An existing file with `null` alignment
+  (from an older cache) is upgraded to the fixed constants on the next
+  store.
 - The conflict-logging test checks for the words "conflict" or "kept" in
   the log message rather than an exact string match, so a future wording
   change to the warning won't silently break that test's intent — but it

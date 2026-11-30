@@ -42,7 +42,9 @@ from fxbt.timeutil import granularity_seconds, parse_utc
 logger = logging.getLogger("fxbt.cache")
 
 __all__ = [
+    "ALIGNMENT",
     "CacheMiss",
+    "PRICE",
     "load_candles",
     "missing_intervals",
     "read_instruments",
@@ -53,6 +55,17 @@ __all__ = [
 _SCHEMA = 1
 _SHARD_COLUMNS = ("time", "open", "high", "low", "close", "volume")
 _EPOCH_YEAR = 1970
+
+#: Fixed §3.8 OANDA candle request parameters (PLAN.md §3.7/§3.8, R7): v1
+#: always uses these exact values, so they are constants here rather than
+#: caller input. `store()` writes them into every `coverage.json`; T12's
+#: fetcher may import them for the request parameters it sends OANDA.
+PRICE = "M"
+ALIGNMENT = {
+    "dailyAlignment": 17,
+    "alignmentTimezone": "America/New_York",
+    "weeklyAlignment": "Friday",
+}
 
 
 class CacheMiss(LookupError):
@@ -207,6 +220,37 @@ def _write_coverage(dataset_dir: Path, coverage: dict) -> None:
     _atomic_write_text(_coverage_path(dataset_dir), json.dumps(coverage, indent=2) + "\n")
 
 
+def _checked_coverage_for_store(dataset_dir: Path, instrument: str, granularity: str) -> dict:
+    """Read `coverage.json` and enforce the fixed §3.8 price/alignment.
+
+    Missing or `null` `price`/`alignment` (an older or brand-new file) is
+    upgraded to the fixed constants. A `price`/`alignment` that is present
+    but *different* from the constants raises `ValueError` naming the file,
+    before `store()` writes a single shard: data recorded under a different
+    alignment must never be merged with data recorded under this one.
+    """
+    coverage = _read_coverage(dataset_dir, instrument, granularity)
+    path = _coverage_path(dataset_dir)
+
+    existing_price = coverage.get("price")
+    if existing_price is not None and existing_price != PRICE:
+        raise ValueError(
+            f"{path}: coverage.json price {existing_price!r} does not match "
+            f"the fixed price {PRICE!r}; refusing to merge mismatched data"
+        )
+    existing_alignment = coverage.get("alignment")
+    if existing_alignment is not None and existing_alignment != ALIGNMENT:
+        raise ValueError(
+            f"{path}: coverage.json alignment {existing_alignment!r} does not "
+            f"match the fixed alignment {ALIGNMENT!r}; refusing to merge "
+            "mismatched data"
+        )
+
+    coverage["price"] = PRICE
+    coverage["alignment"] = ALIGNMENT
+    return coverage
+
+
 # ---------------------------------------------------------------------------
 # .npz year shards
 # ---------------------------------------------------------------------------
@@ -348,6 +392,10 @@ def store(
     if cov_end_s < cov_start_s:
         raise ValueError("store: covered end must not be before covered start")
 
+    # Read and validate coverage.json's price/alignment *before* writing any
+    # shard: a mismatch must abort the whole store with nothing written.
+    coverage = _checked_coverage_for_store(dataset_dir, instrument, granularity)
+
     times = candles.time.astype("int64")
     if len(times):
         if int(times.min()) < cov_start_s or int(times.max()) >= cov_end_s:
@@ -356,7 +404,9 @@ def store(
                 f"interval [{cov_start_s}, {cov_end_s})"
             )
 
-        years = np.array([_year_of_epoch_s(int(t)) for t in times], dtype=np.int64)
+        years = (candles.time.astype("datetime64[Y]").astype(np.int64) + _EPOCH_YEAR).astype(
+            np.int64
+        )
         for year in np.unique(years):
             mask = years == year
             new_columns = {
@@ -369,7 +419,6 @@ def store(
             }
             _merge_into_shard(dataset_dir, int(year), new_columns)
 
-    coverage = _read_coverage(dataset_dir, instrument, granularity)
     coverage["intervals"] = [
         [s, e] for s, e in _normalize_intervals([*coverage["intervals"], [cov_start_s, cov_end_s]])
     ]

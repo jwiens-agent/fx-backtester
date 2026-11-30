@@ -10,6 +10,8 @@ import numpy as np
 import pytest
 
 from fxbt.cache import (
+    ALIGNMENT,
+    PRICE,
     CacheMiss,
     _normalize_intervals,
     _subtract,
@@ -191,6 +193,129 @@ def test_store_rejects_candle_times_outside_the_covered_interval(tmp_path: Path)
         store(tmp_path, "EUR_USD", "H1", candles, covered=covered)
 
 
+def test_store_rejects_a_candle_time_before_the_covered_lower_bound(tmp_path: Path) -> None:
+    """Mirror of the test above, at the other edge: `covered` *starts*
+    after the first candle's time. Kills the mutant that drops the
+    `times.min() < cov_start_s` half of the bounds check."""
+    candles = _hourly_candles(1_700_000_000, 5)
+    covered = (
+        np.datetime64(1_700_000_000 + 3600, "s"),
+        np.datetime64(1_700_000_000 + 6 * 3600, "s"),
+    )
+    with pytest.raises(ValueError, match="covered"):
+        store(tmp_path, "EUR_USD", "H1", candles, covered=covered)
+
+
+# ---------------------------------------------------------------------------
+# coverage.json price/alignment (PLAN.md §3.7/§3.8, architect M1)
+# ---------------------------------------------------------------------------
+
+
+def test_store_writes_the_fixed_price_and_alignment_into_coverage_json(tmp_path: Path) -> None:
+    candles = _hourly_candles(1_700_000_000, 3)
+    covered = (np.datetime64(1_700_000_000, "s"), np.datetime64(1_700_000_000 + 3 * 3600, "s"))
+    store(tmp_path, "EUR_USD", "H1", candles, covered=covered)
+
+    path = tmp_path / "oanda" / "EUR_USD" / "H1" / "coverage.json"
+    on_disk = json.loads(path.read_text())
+
+    assert on_disk["schema"] == 1
+    assert on_disk["instrument"] == "EUR_USD"
+    assert on_disk["granularity"] == "H1"
+    assert on_disk["price"] == PRICE == "M"
+    assert (
+        on_disk["alignment"]
+        == ALIGNMENT
+        == {
+            "dailyAlignment": 17,
+            "alignmentTimezone": "America/New_York",
+            "weeklyAlignment": "Friday",
+        }
+    )
+    assert on_disk["intervals"] == [[1_700_000_000, 1_700_000_000 + 3 * 3600]]
+
+
+def test_store_upgrades_a_null_alignment_to_the_fixed_constant(tmp_path: Path) -> None:
+    dataset_dir = tmp_path / "oanda" / "EUR_USD" / "H1"
+    dataset_dir.mkdir(parents=True)
+    (dataset_dir / "coverage.json").write_text(
+        json.dumps(
+            {
+                "schema": 1,
+                "instrument": "EUR_USD",
+                "granularity": "H1",
+                "price": None,
+                "alignment": None,
+                "intervals": [],
+            }
+        )
+    )
+
+    candles = _hourly_candles(1_700_000_000, 2)
+    covered = (np.datetime64(1_700_000_000, "s"), np.datetime64(1_700_000_000 + 2 * 3600, "s"))
+    store(tmp_path, "EUR_USD", "H1", candles, covered=covered)
+
+    on_disk = json.loads((dataset_dir / "coverage.json").read_text())
+    assert on_disk["price"] == PRICE
+    assert on_disk["alignment"] == ALIGNMENT
+
+
+def test_store_rejects_a_mismatched_alignment_before_writing_any_shard(
+    tmp_path: Path,
+) -> None:
+    dataset_dir = tmp_path / "oanda" / "EUR_USD" / "H1"
+    dataset_dir.mkdir(parents=True)
+    coverage_path = dataset_dir / "coverage.json"
+    bad_coverage = {
+        "schema": 1,
+        "instrument": "EUR_USD",
+        "granularity": "H1",
+        "price": "M",
+        "alignment": {
+            "dailyAlignment": 0,
+            "alignmentTimezone": "UTC",
+            "weeklyAlignment": "Sunday",
+        },
+        "intervals": [[1_700_000_000 - 3600, 1_700_000_000]],
+    }
+    coverage_path.write_text(json.dumps(bad_coverage))
+    coverage_before = coverage_path.read_text()
+
+    candles = _hourly_candles(1_700_000_000, 2)
+    covered = (np.datetime64(1_700_000_000, "s"), np.datetime64(1_700_000_000 + 2 * 3600, "s"))
+    with pytest.raises(ValueError, match="alignment"):
+        store(tmp_path, "EUR_USD", "H1", candles, covered=covered)
+
+    # Nothing was written: no shard was created, and coverage.json is
+    # byte-identical to what it was before the rejected store.
+    assert list(dataset_dir.glob("*.npz")) == []
+    assert coverage_path.read_text() == coverage_before
+
+
+def test_store_rejects_a_mismatched_price_before_writing_any_shard(tmp_path: Path) -> None:
+    dataset_dir = tmp_path / "oanda" / "EUR_USD" / "H1"
+    dataset_dir.mkdir(parents=True)
+    coverage_path = dataset_dir / "coverage.json"
+    bad_coverage = {
+        "schema": 1,
+        "instrument": "EUR_USD",
+        "granularity": "H1",
+        "price": "B",
+        "alignment": ALIGNMENT,
+        "intervals": [],
+    }
+    coverage_path.write_text(json.dumps(bad_coverage))
+    coverage_before = coverage_path.read_text()
+
+    candles = _hourly_candles(1_700_000_000, 2)
+    covered = (np.datetime64(1_700_000_000, "s"), np.datetime64(1_700_000_000 + 2 * 3600, "s"))
+    with pytest.raises(ValueError, match="price"):
+        store(tmp_path, "EUR_USD", "H1", candles, covered=covered)
+
+    assert list(dataset_dir.glob("*.npz")) == []
+    assert coverage_path.read_text() == coverage_before
+
+
 # ---------------------------------------------------------------------------
 # Merging overlapping stores
 # ---------------------------------------------------------------------------
@@ -230,6 +355,45 @@ def test_merging_overlapping_stores_gives_sorted_unique_times(tmp_path: Path) ->
     assert np.all(np.diff(loaded.time.astype("int64")) == 3600)
 
 
+def test_merging_a_backfilled_earlier_range_still_gives_sorted_unique_times(
+    tmp_path: Path,
+) -> None:
+    """Store the *later* range first, then an overlapping earlier range (a
+    backfill): the shard must still come out sorted by time, not merely
+    appended. Kills the mutant that drops `argsort` after the concatenate
+    in `_merge_shard_columns` (every other test stores in ascending order,
+    so only this one exercises the actual sort)."""
+    base = 1_700_000_000
+    later = _hourly_candles(base + 3 * 3600, 5)  # hours 3..7
+    earlier = _hourly_candles(base, 5)  # hours 0..4, overlaps 3,4
+
+    store(
+        tmp_path,
+        "EUR_USD",
+        "H1",
+        later,
+        covered=(np.datetime64(base + 3 * 3600, "s"), np.datetime64(base + 8 * 3600, "s")),
+    )
+    store(
+        tmp_path,
+        "EUR_USD",
+        "H1",
+        earlier,
+        covered=(np.datetime64(base, "s"), np.datetime64(base + 5 * 3600, "s")),
+    )
+
+    loaded = load_candles(
+        tmp_path, "EUR_USD", "H1", np.datetime64(base, "s"), np.datetime64(base + 8 * 3600, "s")
+    )
+
+    assert len(loaded) == 8
+    expected_times = np.array([base + i * 3600 for i in range(8)], dtype="int64").astype(
+        "datetime64[s]"
+    )
+    assert np.array_equal(loaded.time, expected_times)
+    assert np.all(np.diff(loaded.time.astype("int64")) == 3600)
+
+
 def test_conflicting_duplicate_keeps_existing_value_and_logs_warning(
     tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -243,15 +407,17 @@ def test_conflicting_duplicate_keeps_existing_value_and_logs_warning(
         covered=(np.datetime64(base, "s"), np.datetime64(base + 3 * 3600, "s")),
     )
 
-    # Same times as `first`, but a different (wrong) volume at index 1
-    # (volume has no OHLC invariant to satisfy, so this isolates the
-    # conflict-detection logic itself).
+    # Same times as `first`, but a different (wrong) volume at index 1 and a
+    # different (wrong) close at index 2, so the conflict check is exercised
+    # against both an OHLC field and a non-OHLC field, not volume alone.
+    close2 = float(first.close[2]) + 0.0003
+    high2 = max(float(first.open[2]), close2) + 0.00002
     conflicting = _candles(
         times=[base, base + 3600, base + 2 * 3600],
         opens=first.open.tolist(),
-        highs=first.high.tolist(),
+        highs=[*first.high.tolist()[:2], high2],
         lows=first.low.tolist(),
-        closes=first.close.tolist(),
+        closes=[*first.close.tolist()[:2], close2],
         volumes=[int(first.volume[0]), 999999, int(first.volume[2])],
     )
 
@@ -267,10 +433,15 @@ def test_conflicting_duplicate_keeps_existing_value_and_logs_warning(
     loaded = load_candles(
         tmp_path, "EUR_USD", "H1", np.datetime64(base, "s"), np.datetime64(base + 3 * 3600, "s")
     )
-    # The existing (original, correct) value must be kept, not the conflict.
+    # The existing (original, correct) values must be kept, not the conflicts.
     assert int(loaded.volume[1]) == int(first.volume[1])
     assert int(loaded.volume[1]) != 999999
-    assert any("conflict" in r.message or "kept" in r.message for r in caplog.records)
+    assert float(loaded.close[2]) == float(first.close[2])
+
+    # Exactly 2 of the 3 stored times conflicted (index 1 and index 2); the
+    # warning must report that exact count, not a hardcoded constant.
+    messages = [r.message for r in caplog.records]
+    assert any("2" in m and ("conflict" in m or "kept" in m) for m in messages)
 
 
 def test_restoring_identical_values_is_not_a_conflict_and_logs_nothing(
@@ -356,6 +527,52 @@ def test_crash_between_shard_write_and_coverage_write_leaves_old_coverage(
 
     # And the new range is correctly still reported as missing, because the
     # crash happened before coverage.json ever claimed it.
+    assert missing_intervals(tmp_path, "EUR_USD", "H1", *second_covered) == [second_covered]
+
+
+def test_crash_during_shard_write_leaves_coverage_and_shard_unchanged(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The mirror image of the test above: make the *shard's* `os.replace`
+    fail instead of coverage's. coverage.json must still be unchanged
+    afterwards and the new range still reported missing. This kills the
+    mutant that writes coverage.json before the shards (X3): under that
+    mutant, coverage's `os.replace` would be the first one and would raise
+    before any shard write, so the test above still passes; this test
+    forces the shard write to be attempted and fail instead."""
+    base = 1_700_000_000
+    first = _hourly_candles(base, 3)
+    first_covered = (np.datetime64(base, "s"), np.datetime64(base + 3 * 3600, "s"))
+    store(tmp_path, "EUR_USD", "H1", first, covered=first_covered)
+
+    dataset_dir = tmp_path / "oanda" / "EUR_USD" / "H1"
+    coverage_before = json.loads((dataset_dir / "coverage.json").read_text())
+
+    second = _hourly_candles(base + 3 * 3600, 3)
+    second_covered = (np.datetime64(base + 3 * 3600, "s"), np.datetime64(base + 6 * 3600, "s"))
+
+    import os as _os
+
+    real_replace = _os.replace
+
+    def flaky_replace(src, dst, *a, **kw):
+        if str(dst).endswith(".npz"):
+            raise OSError("simulated crash during the shard write")
+        return real_replace(src, dst, *a, **kw)
+
+    monkeypatch.setattr(_os, "replace", flaky_replace)
+
+    with pytest.raises(OSError, match="simulated crash"):
+        store(tmp_path, "EUR_USD", "H1", second, covered=second_covered)
+
+    monkeypatch.undo()
+
+    coverage_after = json.loads((dataset_dir / "coverage.json").read_text())
+    assert coverage_after == coverage_before
+
+    # The new range must still be reported missing: coverage.json never
+    # claimed it, because the shard write that was supposed to come first
+    # failed.
     assert missing_intervals(tmp_path, "EUR_USD", "H1", *second_covered) == [second_covered]
 
 
