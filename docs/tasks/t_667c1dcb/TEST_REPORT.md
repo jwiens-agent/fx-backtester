@@ -128,20 +128,24 @@ widenings of a hardcoded builtin-name set (`{"sma_cross"}` ->
 -> 85 files already formatted
 ```
 
-## CI (exact head `6f483af7f93f6e529b705fa1e86df0035fc0cc7b`)
+## CI
+
+Confirmed green twice:
+
+1. At the developer's head `6f483af7f93f6e529b705fa1e86df0035fc0cc7b`
+   (run 46513689595): `lint`, `test (3.11)`, `test (3.13)`, `ci` all
+   `success`.
+2. At this review's **final head** `94433cef6b8f544e9eccb79c136d34452d511125`
+   (run 46515209841, after pushing this TEST_REPORT.md and the new tester
+   test file): `lint`, `test (3.11)`, `test (3.13)`, `ci` all `success`
+   again.
 
 ```
-gh api "repos/jwiens-agent/fx-backtester/actions/runs?head_sha=6f483af7f93f6e529b705fa1e86df0035fc0cc7b"
-gh api "repos/jwiens-agent/fx-backtester/actions/runs/46513689595/jobs"
+gh api "repos/jwiens-agent/fx-backtester/actions/runs?head_sha=94433cef6b8f544e9eccb79c136d34452d511125"
+gh api "repos/jwiens-agent/fx-backtester/actions/runs/46515209841/jobs"
 ```
 
-All four jobs `success`/`completed`: `lint`, `test (3.11)`, `test (3.13)`,
-`ci`.
-
-Note: pushing this TEST_REPORT.md and the new test file as a new commit on
-`feat/t17-donchian` moves the PR's head SHA. CI must be re-confirmed green
-on that new head before the architect's accept step (see final head/CI
-note in the completion handoff).
+CI is green on the exact final head that the architect should review.
 
 ## Issues found
 
@@ -158,6 +162,7 @@ commit.
   rambling arithmetic that is not wrong, just confusingly phrased; the
   actual reconciliation (2 pre-existing files only had their expected
   sets widened, not new tests added) is correct and verified above.
-- This report's new test file and this TEST_REPORT.md are a new commit on
-  top of `6f483af`; the exact-head CI check must be rerun by whichever
-  downstream step needs it against the new head, not `6f483af`.
+- This report's new test file and this TEST_REPORT.md are a new commit
+  (`94433ce`) on top of `6f483af`. CI was re-confirmed green on `94433ce`
+  (see "CI" above) before this card was completed, so the architect's
+  accept step should cite `94433ce`, not `6f483af`, as the final head.
