@@ -8,7 +8,6 @@ another test.
 
 from __future__ import annotations
 
-import multiprocessing as mp
 import subprocess
 import sys
 
@@ -270,66 +269,92 @@ def test_load_by_source_invalid_name_raises() -> None:
         load_by_source("not a valid name", BUILTIN_SOURCE)
 
 
-def _spawn_worker(queue) -> None:
-    try:
-        cls = load_by_source("sma_cross", BUILTIN_SOURCE)
-        queue.put(("ok", cls.__name__))
-    except Exception as exc:  # pragma: no cover - diagnostic path only
-        queue.put(("error", repr(exc)))
-
-
-def test_load_by_source_works_in_a_fresh_spawn_process() -> None:
+def test_load_by_source_works_in_a_fresh_spawn_process(tmp_path) -> None:
     """Architect carry-over note (b): the offline guard only patches the
     in-process socket module (tests/conftest.py's autouse fixture), so a
-    real `spawn` subprocess is not covered by it. This test proves
-    `load_by_source` makes no network call on its own merits: it runs in
-    a brand-new interpreter with no mocked transport available at all,
-    and still succeeds without hanging or erroring on a network call.
+    real `spawn` subprocess is not covered by it. This drives
+    `load_by_source` through an actual `multiprocessing.get_context
+    ("spawn")` worker process, inside a standalone script file run as
+    `python <script>.py` (not a function defined in this test module:
+    pickling a `spawn` target by reference requires the *originating*
+    module to be re-importable in the child exactly as named, which
+    depends on pytest's import-mode/rootdir and is not reliable across
+    environments; a self-contained `__main__` script sidesteps that
+    entirely, which is also why the production, not-yet-written T14/T15
+    worker pool will likewise define its target in an importable
+    `fxbt.*` module rather than inline). Proves `load_by_source` makes
+    no network call on its own merits: it runs in a brand-new
+    interpreter, with no mocked transport available at all, and still
+    succeeds without hanging or erroring on a network call.
     """
-    ctx = mp.get_context("spawn")
-    queue = ctx.Queue()
-    process = ctx.Process(target=_spawn_worker, args=(queue,))
-    process.start()
-    try:
-        status, payload = queue.get(timeout=30)
-    finally:
-        process.join(timeout=10)
-    assert status == "ok", payload
-    assert payload == "SmaCross"
-
-
-def _spawn_worker_by_path(queue, source) -> None:
-    try:
-        cls = load_by_source("spawn_algo", source)
-        queue.put(("ok", cls.__name__))
-    except Exception as exc:  # pragma: no cover - diagnostic path only
-        queue.put(("error", repr(exc)))
+    script = tmp_path / "spawn_builtin.py"
+    script.write_text(
+        "import multiprocessing as mp\n"
+        "from fxbt.discovery import load_by_source, BUILTIN_SOURCE\n"
+        "\n"
+        "def _worker(q):\n"
+        "    cls = load_by_source('sma_cross', BUILTIN_SOURCE)\n"
+        "    q.put(cls.__name__)\n"
+        "\n"
+        "if __name__ == '__main__':\n"
+        "    ctx = mp.get_context('spawn')\n"
+        "    q = ctx.Queue()\n"
+        "    p = ctx.Process(target=_worker, args=(q,))\n"
+        "    p.start()\n"
+        "    print(q.get(timeout=30))\n"
+        "    p.join(timeout=10)\n"
+    )
+    result = subprocess.run(
+        [sys.executable, str(script)],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=60,
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "SmaCross"
 
 
 def test_load_by_source_user_file_works_in_a_fresh_spawn_process(tmp_path) -> None:
-    path = _write(
+    algo_path = _write(
         tmp_path,
         "spawn_algo.py",
         "class SpawnAlgo:\n    def signals(self, candles): pass\n",
     )
-
-    ctx = mp.get_context("spawn")
-    queue = ctx.Queue()
-    process = ctx.Process(target=_spawn_worker_by_path, args=(queue, str(path)))
-    process.start()
-    try:
-        status, payload = queue.get(timeout=30)
-    finally:
-        process.join(timeout=10)
-    assert status == "ok", payload
-    assert payload == "SpawnAlgo"
+    script = tmp_path / "spawn_user_file.py"
+    script.write_text(
+        "import multiprocessing as mp\n"
+        "from fxbt.discovery import load_by_source\n"
+        "\n"
+        "def _worker(q, source):\n"
+        "    cls = load_by_source('spawn_algo', source)\n"
+        "    q.put(cls.__name__)\n"
+        "\n"
+        "if __name__ == '__main__':\n"
+        "    ctx = mp.get_context('spawn')\n"
+        "    q = ctx.Queue()\n"
+        f"    p = ctx.Process(target=_worker, args=(q, {str(algo_path)!r}))\n"
+        "    p.start()\n"
+        "    print(q.get(timeout=30))\n"
+        "    p.join(timeout=10)\n"
+    )
+    result = subprocess.run(
+        [sys.executable, str(script)],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=60,
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "SpawnAlgo"
 
 
 def test_load_by_source_subprocess_makes_no_network_call(tmp_path) -> None:
-    """Belt-and-suspenders: drive the exact code path through a real
-    `python -c` subprocess (not just mp.Process) and assert it exits 0
-    quickly, with no attempt to reach the network (which would hang or
-    fail loudly against a live socket with no server listening)."""
+    """Belt-and-suspenders: drive the exact code path through a plain
+    `python -c` subprocess (simpler than the script-file spawn tests
+    above) and assert it exits 0 quickly, with no attempt to reach the
+    network (which would hang or fail loudly against a live socket
+    with no server listening)."""
     script = (
         "from fxbt.discovery import load_by_source, BUILTIN_SOURCE\n"
         "cls = load_by_source('sma_cross', BUILTIN_SOURCE)\n"
