@@ -146,3 +146,77 @@ def test_load_by_source_builtin_class_is_the_real_module_object() -> None:
     cls = load_by_source("sma_cross", BUILTIN_SOURCE)
     assert cls is sma_cross_module.SmaCross
     assert cls.__module__ == sma_cross_module.__name__
+
+
+# ---------------------------------------------------------------------------
+# Correction round 1 (card t_e06e0150), tester's own independent coverage
+# of R1 and R4, written separately from the developer's R1/R4 tests in
+# tests/test_discovery.py (different fixtures/shapes, same two bug fixes).
+# ---------------------------------------------------------------------------
+
+
+def test_three_level_helper_chain_with_no_override_is_not_listed(tmp_path) -> None:
+    """R1: a multi-level helper chain (Algorithm -> Mixin -> Base, neither
+    overriding signals/on_candle) must not be listed, same as a single-level
+    helper base -- the fix must not be accidentally one-level-deep only."""
+    _write(
+        tmp_path,
+        "chain.py",
+        "from fxbt import Algorithm\n"
+        "class Mixin(Algorithm):\n"
+        "    def helper(self):\n"
+        "        return 1\n"
+        "class Base(Mixin):\n"
+        "    pass\n"
+        "class Real(Base):\n"
+        "    def signals(self, candles):\n"
+        "        pass\n",
+    )
+    registry = discover(tmp_path / "algos")
+    assert set(registry) == {"sma_cross", "real"}
+    assert "mixin" not in registry
+    assert "base" not in registry
+    assert registry.errors == []
+
+
+def test_on_candle_override_that_calls_super_is_still_listed(tmp_path) -> None:
+    """R1: a class with its own `on_candle` that simply delegates to
+    `super().on_candle(...)` still *has its own* on_candle attribute (the
+    identity check is against the inherited *stub*, not against "does it
+    call the parent"), so it must be listed."""
+    _write(
+        tmp_path,
+        "delegating.py",
+        "from fxbt import Algorithm\n"
+        "class Delegating(Algorithm):\n"
+        "    def on_candle(self, i, candles):\n"
+        "        return super().on_candle(i, candles)\n",
+    )
+    registry = discover(tmp_path / "algos")
+    assert "delegating" in registry
+
+
+def test_sys_exit_with_string_code_is_reported_with_the_message(tmp_path) -> None:
+    """R4: `sys.exit("some message")` (code is a str, not an int) must also
+    be caught and reported, not just the int-code case the developer's own
+    test exercises."""
+    _write(tmp_path, "exits_with_text.py", "import sys\nsys.exit('boom: cannot start')\n")
+    registry = discover(tmp_path / "algos")
+    assert set(registry) == {"sma_cross"}
+    assert len(registry.errors) == 1
+    assert "boom: cannot start" in registry.errors[0].message
+
+
+def test_custom_exception_with_no_message_reports_type_name(tmp_path) -> None:
+    """R4: the empty-str() fallback must work for *any* exception type
+    raised by user code, not just the stdlib RuntimeError the developer's
+    own test uses."""
+    _write(
+        tmp_path,
+        "custom_exc.py",
+        "class MyWeirdImportError(Exception):\n    pass\nraise MyWeirdImportError()\n",
+    )
+    registry = discover(tmp_path / "algos")
+    assert set(registry) == {"sma_cross"}
+    assert len(registry.errors) == 1
+    assert registry.errors[0].message == "MyWeirdImportError"
