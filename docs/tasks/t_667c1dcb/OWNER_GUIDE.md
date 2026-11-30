@@ -27,6 +27,15 @@ command and the run config format (`algorithms: [{name: donchian_atr,
 ...}]`) already worked for this before this PR; this PR just supplies
 the algorithm itself.
 
+**Correction round 1 (this update):** the architect found that the
+original exit rule could close a long (or short) on an exact
+`close == midline` touch even when the next move was in the trade's
+favour, because it didn't track which direction was actually open.
+The fix makes the exit direction-aware (tracking the direction of the
+most recent entry); it only changes behavior on an exact tie on the
+instrument's price grid, which is rare on unrounded synthetic data
+but routine on real, grid-rounded prices.
+
 ## How to run it on the Mac
 
 ```
@@ -43,8 +52,9 @@ Check it shows up:
 .venv/bin/fxbt list-algos
 ```
 
-You should see two rows now: `sma_cross` and `donchian_atr`, with
-`donchian_atr`'s parameter list and a one-line description.
+You should see three rows now: `sma_cross`, `rsi_reversion` and
+`donchian_atr`, with `donchian_atr`'s parameter list and a one-line
+description.
 
 Run it on synthetic (fake, offline) data so you don't need a token:
 
@@ -53,7 +63,7 @@ Run it on synthetic (fake, offline) data so you don't need a token:
   --from 2024-01-01 --to 2024-04-01 --synthetic --seed 1 --out /tmp/donchian-demo
 ```
 
-Open `/tmp/donchian-demo/.../runs/*/report.html` in a browser (no
+Open `/tmp/donchian-demo/runs/<run_id>/report.html` in a browser (no
 network needed — it's a plain local file) and look at the stats table
 and the equity chart.
 
@@ -95,24 +105,32 @@ and the equity chart.
 
 5. **Tests pass.**
    `.venv/bin/pytest -q tests/examples/test_donchian_atr.py` — expect
-   `75 passed`. `.venv/bin/pytest -q` (the whole suite) — expect
-   `1257 passed`.
+   `83 passed`. `.venv/bin/pytest -q` (the whole suite) — expect
+   `1330 passed`.
 
 ## Files worth reading, in order
 
 1. `src/fxbt/examples/donchian_atr.py` — the algorithm itself. The
-   module docstring at the top explains the entry/exit/size rules and
-   why a single merged "exit" mask is safe to use even though it looks
-   like it should fire on every candle (it doesn't, because of how
-   fresh entries always start on the correct side of the midline).
-2. `tests/examples/test_donchian_atr.py` — 75 tests; the file is
+   module docstring at the top explains the entry/exit/size rules,
+   including why the exit must be gated by the direction of the most
+   recent entry (`last_dir`, computed with `np.maximum.accumulate`,
+   not a per-candle loop): at an exact `close == midline` touch, a
+   direction-naive merged exit would otherwise close a long on a
+   crossing that is actually a move in its favour (see the correction
+   round 1 fix below).
+2. `tests/examples/test_donchian_atr.py` — 83 tests; the file is
    organized top-to-bottom the same way the algorithm's docstring is
    (validation, then volume, then exits, then size, then warm-up, then
-   no-lookahead, then the end-to-end run).
+   no-lookahead, then the end-to-end run). The exit section now also
+   has the architect's hand-built exact-touch regression (long and
+   short mirror) and a grid-rounded property test comparing the
+   position series against a position-aware loop reference of the
+   PLAN rule.
 3. `tests/test_discovery.py`, `tests/test_t13_tester_handoff.py` — two
    small, mechanical diffs (widening a hardcoded set of expected
-   built-in names to also expect `"donchian_atr"`). No logic changed
-   in these files.
+   built-in names to also expect `"donchian_atr"`, alongside T16's
+   `"rsi_reversion"` after merging `origin/main`). No logic changed in
+   these files.
 
 ## Known limits / not tested
 

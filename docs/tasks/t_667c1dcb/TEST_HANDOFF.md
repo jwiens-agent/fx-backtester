@@ -20,14 +20,14 @@ python3 -m venv .venv
 .venv/bin/pytest -q
 ```
 
-Expected: **1257 passed**, 0 failed. (Before this branch, main's full
-suite is 1247 passed; this branch adds 75 new tests in
-`tests/examples/test_donchian_atr.py` net of the removed/changed
-assertions — 1247 + 75 = 1322? No: some existing tests only had their
-*expected sets* widened in place, not added, so the net new test count
-is exactly the 75 new functions in the new file. Verify the exact
-number by running the command above; 1257 is what this branch measured
-locally.)
+Expected: **1330 passed**, 0 failed on this branch's current head
+(after merging `origin/main`, which carries T16's `rsi_reversion`).
+`origin/main` alone (before this branch) collects 1247 tests; this
+branch's new file (`tests/examples/test_donchian_atr.py`) adds 83
+tests on top of that, net of the hardcoded built-in-name sets in
+`tests/test_discovery.py`/`tests/test_t13_tester_handoff.py` only
+being widened in place (not counted as new tests): 1247 + 83 = 1330,
+which matches what this branch measures locally.
 
 Just the new file:
 
@@ -35,7 +35,7 @@ Just the new file:
 .venv/bin/pytest -q tests/examples/test_donchian_atr.py
 ```
 
-Expected: **75 passed**.
+Expected: **83 passed**.
 
 ## What changed
 
@@ -43,16 +43,21 @@ Expected: **75 passed**.
   `name = "donchian_atr"`, params `period=20, atr_period=14,
   target_atr=None, min_size=0.25, max_size=3.0, volume_period=20,
   volume_factor=1.0`.
-- **New:** `tests/examples/test_donchian_atr.py` (75 tests).
+- **New:** `tests/examples/test_donchian_atr.py` (83 tests, including 8
+  added in correction round 1: the exit direction fix's exact-touch
+  regression test (long + short mirror), a grid-rounded property test
+  comparing the position series against a position-aware loop
+  reference of the PLAN rule, and an `atr_period > period` hardening
+  test for the `size_ready` gate).
 - **Changed (not new behavior, just widened expectations):**
   `tests/test_discovery.py` and `tests/test_t13_tester_handoff.py` —
   every `assert set(registry) == {"sma_cross", ...}` now also expects
-  `"donchian_atr"`, since `fxbt.discovery.discover()` auto-scans every
-  module in `fxbt.examples` (no code change was needed anywhere else
-  for this; see "registration" below).
+  `"donchian_atr"` (and, after merging `origin/main`, T16's
+  `"rsi_reversion"`), since `fxbt.discovery.discover()` auto-scans
+  every module in `fxbt.examples` (no code change was needed anywhere
+  else for this; see "registration" below).
 - **Not touched:** `src/fxbt/examples/__init__.py` (no edit needed —
-  see below), `rsi_reversion.py` (does not exist on this branch; T16
-  owns it), `docs/PLAN.md`, any other source file.
+  see below), `docs/PLAN.md`, any other source file.
 
 ## Registration / discovery (acceptance: `fxbt list-algos` shows it)
 
@@ -67,8 +72,8 @@ that already picks up `sma_cross.py`. Verify directly:
 .venv/bin/fxbt list-algos
 ```
 
-Expected: a table with two rows, `sma_cross` and `donchian_atr`, both
-`builtin`, `donchian_atr`'s params column reading
+Expected: a table with three rows, `sma_cross`, `rsi_reversion` and
+`donchian_atr`, all `builtin`, `donchian_atr`'s params column reading
 `period=20, atr_period=14, target_atr=None, min_size=0.25, max_size=3.0, volume_period=20, volume_factor=1.0`.
 
 ## Test cases and what each covers (acceptance criteria from
@@ -131,6 +136,27 @@ All of the following are in `tests/examples/test_donchian_atr.py`.
   expects `action[3]==LONG`, `action[4]==SHORT`, and via `backtest()`
   that trade 0's `exit_reason == "reverse"` and the reversal opens at
   the same index/price as the first trade's exit.
+- `test_exact_midline_touch_does_not_close_long_against_plan` /
+  `..._short_against_plan` — **correction round 1, R1/R2(a):** the
+  architect's hand-built exact-touch repro (`period=3, atr_period=1,
+  volume_period=1, volume_factor=0.5`, `close = [1.0, 1.1, 1.0, 1.2,
+  1.1, 1.1, 1.2, 1.25, 1.3]`, `high=low=close`). Close touches the
+  midline exactly before rising through it at index 6; the plan rule
+  says a long is not closed there. Expects `action[6] != CLOSE`, no
+  `CLOSE` anywhere after the entry, and `exit_reason == "end_of_data"`.
+  **Fails at `bae7450`** (the pre-correction head), where the
+  direction-naive `cross_below | cross_above` merged exit closes the
+  long at index 6.
+- `test_position_series_matches_plan_rule_on_grid_rounded_data`
+  (`seed` in `[2, 3, 5, 6, 8]`) — **correction round 1, R2(b):** 5000
+  M5 synthetic candles rounded to 5 dp (the OANDA price grid), so
+  `close == mid` ties occur with real frequency. Asserts the position
+  series derived from `signals().action` equals an independent
+  position-aware loop reference of the PLAN T17 exit rule, and asserts
+  (so the test cannot pass vacuously) that at least one exact touch
+  happened while a position was open. **Fails at `bae7450`** for
+  seeds 3, 6 and 8 (seeds 2 and 5 happen not to trigger a differing
+  trade at that head, but still assert the touch happened).
 
 ### Fill timing
 - `test_fill_happens_at_next_open_not_same_candle` — `entry_index ==
@@ -164,6 +190,15 @@ All of the following are in `tests/examples/test_donchian_atr.py`.
   `period=20`: no LONG/SHORT anywhere (channel never defined).
 - `test_no_entries_with_nan_size` — on 2000 synthetic M1 candles, every
   entry index has a finite size (no NaN size ever reaches an entry).
+- `test_no_entries_with_nan_size_when_atr_warms_up_slower_than_channel`
+  — non-blocking hardening (N3) added this round: `period=3,
+  atr_period=10` on 500 M5 synthetic candles (seed=0), the only shape
+  where the Donchian channel is ready before ATR is. Kills the
+  `size_ready` mutant (dropping `& size_ready` from `long_entry`/
+  `short_entry`), which otherwise survives every other test in the
+  file (they all use `atr_period <= period`): under the mutant,
+  `Signals.from_masks` raises `ValueError: size: non-finite value at
+  index 5 where an entry is set`.
 - `test_volume_is_validated_present_and_finite` — a duck-typed
   (non-`Candles`) object with a NaN volume value raises `ValueError`
   mentioning "volume". Defensive; real `fxbt.Candles` volume is always
@@ -206,11 +241,21 @@ All of the following are in `tests/examples/test_donchian_atr.py`.
 
 ## Known gaps for the tester to double-check
 
-- The exact "1257 passed" count was measured once, locally, right
-  after this branch's last commit; re-verify it is still exactly right
-  at the PR's final head before signing off (rerun `pytest -q`, read
-  the printed count — don't trust this document's number if the head
-  commit changed).
+- The exact "1330 passed" count (and "83 passed" for the new test
+  file) was measured once, locally, right after this correction
+  round's last commit (merge with `origin/main` included); re-verify
+  it is still exactly right at the PR's final head before signing off
+  (rerun `pytest -q`, read the printed count — don't trust this
+  document's number if the head commit changed).
 - CI: after pushing, confirm `lint`, `test (3.11)`, `test (3.13)`, `ci`
   are green on the exact head SHA via
   `gh api "repos/jwiens-agent/fx-backtester/actions/runs?head_sha=<SHA>"`.
+- This correction round's new tests
+  (`test_exact_midline_touch_does_not_close_long_against_plan`,
+  `..._short_against_plan`, and the parametrized
+  `test_position_series_matches_plan_rule_on_grid_rounded_data`) were
+  confirmed to fail at the previous head `bae7450c076100ee25cb82f55928
+  7a4c127c65d3` by checking out that commit's
+  `src/fxbt/examples/donchian_atr.py` against this round's test file;
+  re-verify independently if in doubt (checkout `bae7450`'s source
+  file into a scratch copy, run the new tests against it, restore).
