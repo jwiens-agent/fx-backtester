@@ -7,11 +7,22 @@ indices `<= i`, so an algorithm built on these functions keeps the
 no-lookahead guarantee the engine relies on (docs/PLAN.md §3.4).
 
 `sma`, `rolling_mean_prev`, `rolling_max_prev` and `rolling_min_prev` are
-pure numpy (sliding windows, no Python loop). `rsi` and `atr` use Wilder's
-smoothing, which is a first-order recursive filter; that one update per
-candle is done in a single Python loop (unrolling it with cumulative
-products is numerically unstable for long series), and it stays well
-inside the 1M-values-under-0.5s budget (docs/PLAN.md §8 T6).
+pure numpy (sliding windows, no Python loop). `rsi` and `atr` use
+Wilder's smoothing, a first-order recursive filter
+(`avg[i] = (1 - alpha) * avg[i-1] + alpha * x[i]`). Unrolling that
+naively over the whole series blows up numerically (the standard
+"geometric weights" trick needs `(1-alpha)**-i`, which overflows for
+large `i`), so `_wilder_smooth` below applies the trick inside small,
+fixed-size chunks instead of one `n`-sized loop per *value*: each chunk
+is one vectorized numpy expression, and only the *carry* between chunks
+is a Python-level scalar. That keeps both the Python loop short (number
+of chunks, not number of candles) and every number inside a chunk
+within a safe exponent range, which is what docs/PLAN.md §8 T6 calls
+"an exponential-filter formulation" as the alternative to one loop per
+candle when the latter is too slow (it is, on a CI runner: a one
+loop-per-candle version measured at 0.94s for 1M RSI values on GitHub
+Actions, well over the 0.5s budget, even though it was under budget on
+the faster dev sandbox that built it).
 """
 
 from __future__ import annotations
@@ -129,11 +140,68 @@ def rolling_min_prev(x: object, n: int) -> np.ndarray:
     return out
 
 
-def _rsi_from_wilder_avgs(avg_gain: float, avg_loss: float) -> float:
-    if avg_loss == 0.0:
-        return 100.0 if avg_gain > 0.0 else 50.0
-    rs = avg_gain / avg_loss
-    return 100.0 - 100.0 / (1.0 + rs)
+_WILDER_CHUNK = 256
+"""Chunk size for `_wilder_smooth`.
+
+Safe for every `n >= 2`: the worst case is `n=2` (`alpha=0.5`,
+`r=0.5`), where `r**-_WILDER_CHUNK == 2**256 ~= 1.2e77`, nowhere near
+float64's overflow point (~1.8e308). Larger `n` has `r` closer to 1,
+so the exponent range only gets safer.
+"""
+
+
+def _wilder_smooth(x: np.ndarray, n: int, seed: float) -> np.ndarray:
+    """Apply Wilder's `avg[i] = (1 - alpha) * avg[i-1] + alpha * x[i]` to `x`.
+
+    `seed` is `avg[-1]`, the smoothed value immediately before `x[0]`.
+    Returns one output per element of `x`. Vectorized within
+    `_WILDER_CHUNK`-sized chunks (the "exponential-filter formulation"
+    docs/PLAN.md §8 T6 allows in place of one Python loop per value);
+    only the carry between chunks is a Python-level scalar, so the
+    Python loop runs `len(x) / _WILDER_CHUNK` times, not `len(x)` times.
+    """
+    length = len(x)
+    out = np.empty(length, dtype=np.float64)
+    if length == 0:
+        return out
+    if n == 1:
+        # alpha = 1, r = 0: avg[i] = x[i] exactly, no smoothing at all,
+        # and r ** -j is undefined (division by zero) below.
+        out[:] = x
+        return out
+
+    alpha = 1.0 / n
+    r = 1.0 - alpha
+    idx = np.arange(_WILDER_CHUNK, dtype=np.float64)
+    r_pow = r**idx  # r^0 .. r^(chunk-1): decay applied to the chunk's own cumsum
+    r_pow_inv = r ** (-idx)  # r^0 .. r^-(chunk-1): un-decay applied before cumsum
+    r_pow_next = r_pow * r  # r^1 .. r^chunk: decay applied to the carry
+
+    carry = seed
+    pos = 0
+    while pos < length:
+        step = min(_WILDER_CHUNK, length - pos)
+        chunk = x[pos : pos + step]
+        rp = r_pow[:step]
+        rpi = r_pow_inv[:step]
+        rpn = r_pow_next[:step]
+        weighted_cumsum = np.cumsum(chunk * rpi)
+        y = carry * rpn + alpha * rp * weighted_cumsum
+        out[pos : pos + step] = y
+        carry = float(y[-1])
+        pos += step
+    return out
+
+
+def _rsi_from_wilder_avgs(avg_gain: np.ndarray | float, avg_loss: np.ndarray | float):
+    """Vectorized (and scalar-safe) RSI from Wilder average gain/loss."""
+    avg_gain = np.asarray(avg_gain, dtype=np.float64)
+    avg_loss = np.asarray(avg_loss, dtype=np.float64)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        rs = avg_gain / avg_loss
+        rsi_vals = 100.0 - 100.0 / (1.0 + rs)
+    rsi_vals = np.where(avg_loss == 0.0, np.where(avg_gain > 0.0, 100.0, 50.0), rsi_vals)
+    return rsi_vals
 
 
 def rsi(close: object, n: int = 14) -> np.ndarray:
@@ -159,14 +227,13 @@ def rsi(close: object, n: int = 14) -> np.ndarray:
     gain = np.where(delta > 0, delta, 0.0)
     loss = np.where(delta < 0, -delta, 0.0)
 
-    avg_gain = float(gain[:n].mean())
-    avg_loss = float(loss[:n].mean())
-    out[n] = _rsi_from_wilder_avgs(avg_gain, avg_loss)
+    avg_gain_seed = float(gain[:n].mean())
+    avg_loss_seed = float(loss[:n].mean())
+    out[n] = float(_rsi_from_wilder_avgs(avg_gain_seed, avg_loss_seed))
 
-    for k in range(n, len(delta)):
-        avg_gain = (avg_gain * (n - 1) + gain[k]) / n
-        avg_loss = (avg_loss * (n - 1) + loss[k]) / n
-        out[k + 1] = _rsi_from_wilder_avgs(avg_gain, avg_loss)
+    gain_smooth = _wilder_smooth(gain[n:], n, avg_gain_seed)
+    loss_smooth = _wilder_smooth(loss[n:], n, avg_loss_seed)
+    out[n + 1 :] = _rsi_from_wilder_avgs(gain_smooth, loss_smooth)
 
     return out
 
@@ -198,12 +265,9 @@ def atr(high: object, low: object, close: object, n: int = 14) -> np.ndarray:
         lo = low[1:]
         tr[1:] = np.maximum(hi - lo, np.maximum(np.abs(hi - prev_close), np.abs(lo - prev_close)))
 
-    avg = float(tr[:n].mean())
-    out[n - 1] = avg
-
-    for i in range(n, length):
-        avg = (avg * (n - 1) + tr[i]) / n
-        out[i] = avg
+    avg_seed = float(tr[:n].mean())
+    out[n - 1] = avg_seed
+    out[n:] = _wilder_smooth(tr[n:], n, avg_seed)
 
     return out
 

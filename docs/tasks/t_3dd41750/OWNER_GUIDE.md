@@ -64,7 +64,9 @@ numbers for yourself, the quick script below.
 3. **Confirm the speed claim.**
    `.venv/bin/pytest -q tests/test_indicators.py -k one_million` →
    expect `1 passed` (checks all 8 functions on 1,000,000 values, each
-   under 0.5 s — see TEST_HANDOFF.md for the actual measured times).
+   under 0.5 s; on the dev machine `rsi`/`atr` run in ~0.03s/~0.01s —
+   see TEST_HANDOFF.md for why this needed a rewrite after the first
+   CI run, and for the full measured numbers).
    (Without the `tests/test_indicators.py` path, `-k one_million` also
    picks up unrelated pre-existing synthetic-data tests that happen to
    share the keyword.)

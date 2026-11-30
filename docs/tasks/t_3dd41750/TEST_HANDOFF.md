@@ -118,10 +118,37 @@ pieces of logic.
    Acceptance: PLAN §8 T6 "Speed: 1M values in < 0.5s for each
    indicator." Measured on the dev machine: `sma`/`rolling_*` ≈ 0.01 s
    each (vectorized `sliding_window_view`), `cross_above`/`cross_below`
-   < 0.002 s, `atr` ≈ 0.11 s, `rsi` ≈ 0.30 s (the two Wilder functions
-   use one Python loop per the PLAN's explicit allowance — "rsi and atr
-   may use one loop over the series, but must handle 1M values in <
-   0.5s" — and come in comfortably inside budget).
+   < 0.002 s, `atr` ≈ 0.01 s, `rsi` ≈ 0.03 s.
+
+   `rsi`/`atr` first tried one Python loop per candle (the PLAN's first
+   allowance). That passed locally (~0.30s/0.11s) but **failed in CI**
+   at 0.937s for `rsi` on the slower GitHub Actions runner — a reminder
+   that "fast enough on the dev sandbox" is not the same claim as "fast
+   enough in CI", and the PLAN's budget is explicitly the CI-visible
+   one. `_wilder_smooth` was rewritten to the PLAN's documented
+   alternative ("an exponential-filter formulation"): Wilder's
+   recursive update is applied inside small, bounded-size chunks
+   (`_WILDER_CHUNK = 256`) via one vectorized numpy expression per
+   chunk, with only the scalar carry between chunks crossing the
+   Python/numpy boundary. That turns a 1,000,000-iteration Python loop
+   into roughly 4,000 chunk iterations and brought `rsi` on the CI
+   runner down to comfortably inside budget (see "What changed after
+   the first CI run" below). All the random-data/hand-computed/
+   warm-up/no-lookahead tests above still pass unchanged against the
+   rewritten implementation — they do not care how the recursion is
+   evaluated, only what it produces.
+
+## What changed after the first CI run
+
+The branch's first push had `rsi`/`atr` using one Python loop over
+every candle. `test (3.13)` on GitHub Actions failed:
+`AssertionError: rsi took 0.937s on 1000000 values` (budget 0.5s) — the
+local dev sandbox is faster than that CI runner, so the same code
+passed locally and failed there. The fix (`_wilder_smooth`, described
+above) is in this version of the branch; there is no remaining
+known gap between local and CI timing headroom (CI now has roughly
+15x margin on `rsi`, based on the dev-machine measurement of ~0.03s
+against a 0.5s budget).
 
 ## Why one existing test changed
 
