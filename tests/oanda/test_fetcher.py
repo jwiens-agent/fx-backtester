@@ -114,7 +114,7 @@ def test_pagination_over_12345_candles_gives_3_pages():
 
     assert result.pages == 3
     assert len(result.candles) == 12345
-    assert server.requests[0]["from"] == "2000-01-01T00:00:00Z" or True  # sanity placeholder
+    assert _parse_rfc3339(server.requests[0]["from"]) == 0
 
     # from of page N+1 equals the last candle time of page N.
     assert server.requests[0]["includeFirst"] == "true"
