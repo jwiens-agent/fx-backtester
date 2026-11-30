@@ -93,7 +93,7 @@ def test_non_python_files_in_algos_dir_are_ignored(tmp_path) -> None:
     (algos / "notes.txt").write_text("not python at all {{{")
     (algos / "README.md").write_text("# not python either")
     registry = discover(algos)
-    assert set(registry) == {"sma_cross"}
+    assert set(registry) == {"sma_cross", "rsi_reversion"}
     assert registry.errors == []
 
 
@@ -173,7 +173,7 @@ def test_three_level_helper_chain_with_no_override_is_not_listed(tmp_path) -> No
         "        pass\n",
     )
     registry = discover(tmp_path / "algos")
-    assert set(registry) == {"sma_cross", "real"}
+    assert set(registry) == {"sma_cross", "rsi_reversion", "real"}
     assert "mixin" not in registry
     assert "base" not in registry
     assert registry.errors == []
@@ -202,7 +202,7 @@ def test_sys_exit_with_string_code_is_reported_with_the_message(tmp_path) -> Non
     test exercises."""
     _write(tmp_path, "exits_with_text.py", "import sys\nsys.exit('boom: cannot start')\n")
     registry = discover(tmp_path / "algos")
-    assert set(registry) == {"sma_cross"}
+    assert set(registry) == {"sma_cross", "rsi_reversion"}
     assert len(registry.errors) == 1
     assert "boom: cannot start" in registry.errors[0].message
 
@@ -217,6 +217,6 @@ def test_custom_exception_with_no_message_reports_type_name(tmp_path) -> None:
         "class MyWeirdImportError(Exception):\n    pass\nraise MyWeirdImportError()\n",
     )
     registry = discover(tmp_path / "algos")
-    assert set(registry) == {"sma_cross"}
+    assert set(registry) == {"sma_cross", "rsi_reversion"}
     assert len(registry.errors) == 1
     assert registry.errors[0].message == "MyWeirdImportError"

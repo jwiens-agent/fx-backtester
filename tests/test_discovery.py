@@ -47,13 +47,13 @@ def test_sma_cross_is_listed_as_builtin_with_defaults() -> None:
 def test_discover_with_no_algos_dir_returns_only_builtins() -> None:
     registry = discover()
     assert isinstance(registry, AlgoRegistry)
-    assert set(registry) == {"sma_cross"}
+    assert set(registry) == {"sma_cross", "rsi_reversion"}
     assert registry.errors == []
 
 
 def test_missing_algos_dir_is_fine(tmp_path) -> None:
     registry = discover(tmp_path / "does_not_exist")
-    assert set(registry) == {"sma_cross"}
+    assert set(registry) == {"sma_cross", "rsi_reversion"}
     assert registry.errors == []
 
 
@@ -120,7 +120,7 @@ def test_bare_algorithm_subclass_with_no_override_is_not_listed(tmp_path) -> Non
         '    """A shared helper base class, not an algorithm itself."""\n',
     )
     registry = discover(tmp_path / "algos")
-    assert set(registry) == {"sma_cross"}
+    assert set(registry) == {"sma_cross", "rsi_reversion"}
     assert "base" not in registry
 
 
@@ -146,7 +146,7 @@ def test_two_files_each_with_a_helper_base_do_not_collide(tmp_path) -> None:
         "    def signals(self, candles): pass\n",
     )
     registry = discover(tmp_path / "algos")
-    assert set(registry) == {"sma_cross", "real_one", "real_two"}
+    assert set(registry) == {"sma_cross", "rsi_reversion", "real_one", "real_two"}
     assert "base" not in registry
 
 
@@ -281,7 +281,7 @@ def test_classes_imported_not_defined_in_a_user_file_are_not_listed(tmp_path) ->
         "from fxbt.examples.sma_cross import SmaCross\n",
     )
     registry = discover(tmp_path / "algos")
-    assert set(registry) == {"sma_cross"}
+    assert set(registry) == {"sma_cross", "rsi_reversion"}
     assert registry["sma_cross"].source == BUILTIN_SOURCE
 
 
@@ -292,7 +292,7 @@ def test_private_file_is_skipped(tmp_path) -> None:
         "class ShouldNotAppear:\n    def signals(self, candles): pass\n",
     )
     registry = discover(tmp_path / "algos")
-    assert set(registry) == {"sma_cross"}
+    assert set(registry) == {"sma_cross", "rsi_reversion"}
 
 
 def test_private_class_name_is_skipped(tmp_path) -> None:
