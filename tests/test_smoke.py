@@ -47,12 +47,14 @@ def test_cli_run_not_implemented() -> None:
     assert "not implemented yet" in result.stderr
 
 
-def test_cli_list_algos_not_implemented() -> None:
+def test_cli_list_algos_runs_and_lists_sma_cross() -> None:
+    # "list-algos" is implemented as of T13: it no longer prints the
+    # stub message, exits 0 and lists the sma_cross builtin.
     result = subprocess.run(
         [sys.executable, "-m", "fxbt", "list-algos"],
         capture_output=True,
         text=True,
         check=False,
     )
-    assert result.returncode == 2
-    assert "not implemented yet" in result.stderr
+    assert result.returncode == 0
+    assert "sma_cross" in result.stdout
