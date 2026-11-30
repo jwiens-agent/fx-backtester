@@ -30,7 +30,9 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import os
 import traceback
+import zlib
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from multiprocessing import get_context
 from pathlib import Path
@@ -114,6 +116,23 @@ def _check_algorithm(
     info = registry.get(algo_cfg.name)
     if info is None:
         valid = ", ".join(sorted(registry)) or "(none)"
+        # m4: if the requested name matches the stem of a user file that
+        # failed to import (`fxbt.discovery.AlgoRegistry.errors`), surface
+        # that import error instead of a bare "unknown algorithm", so the
+        # user sees *why* their own algorithm was never registered.
+        import_error = next(
+            (
+                err
+                for err in getattr(registry, "errors", ())
+                if Path(err.path).stem == algo_cfg.name
+            ),
+            None,
+        )
+        if import_error is not None:
+            raise ConfigError(
+                f"{path}.name: algorithm {algo_cfg.name!r} failed to import from "
+                f"{import_error.path}: {import_error.message}"
+            )
         raise ConfigError(f"{path}.name: unknown algorithm {algo_cfg.name!r} (valid: {valid})")
     valid_params = info.params
     for key in algo_cfg.params:
@@ -172,11 +191,19 @@ def plan(config: RunConfig, registry: dict[str, AlgoInfo]) -> list[RunSpec]:
         # §3.10: synthetic data needs a fixed default seed so a run without
         # one is still fully reproducible; `oanda` has no notion of a seed
         # and stays `None` (architect decision, T14 correction round 1, R3).
-        # T15 carry-over (3): every synthetic run uses this same
-        # `RunSpec.seed` value directly (no further per-run mixing), which
-        # is what makes `--workers 1` and `--workers 2` produce identical
-        # per-run candle series and therefore an identical summary.json.
         seed = 0
+    # §3.10/R1 (T15 correction round 1, architect decision B1): this
+    # `seed` (== RunSpec.seed) is only the *base* of the per-run seed
+    # formula, never the final seed used for a run's candles.
+    # `_load_run_candles` computes the actual per-run seed as
+    # `seed + zlib.crc32(f"{instrument}|{granularity}|{from}")`, so two
+    # runs that share this same RunSpec.seed but differ in instrument,
+    # granularity or start still see different synthetic candles. crc32
+    # is a pure, deterministic function of those three strings, so this
+    # per-run mixing never breaks the `--workers 1` == `--workers 2`
+    # identity (architect carry-over (3)): every worker computes the
+    # exact same per-run seed for the exact same `RunSpec`, in-process
+    # or in a spawned worker, regardless of completion order.
     for algo_cfg, algo_source in zip(config.algorithms, algo_sources, strict=True):
         algo_spread = (
             algo_cfg.spread_pips if algo_cfg.spread_pips is not None else config.spread_pips
@@ -229,7 +256,10 @@ class CoverageError(RuntimeError):
         for (instrument, granularity), ranges in missing.items():
             ranges_text = ", ".join(f"[{to_iso(s)}, {to_iso(e)})" for s, e in ranges)
             parts.append(f"{instrument} {granularity}: {ranges_text}")
-        super().__init__("run_batch: --offline but coverage is missing for: " + "; ".join(parts))
+        # m8: no "run_batch: " prefix here -- the CLI layer already adds
+        # its own "fxbt run: " prefix, and the old wording doubled up to
+        # "fxbt run: run_batch: --offline but...".
+        super().__init__("--offline but coverage is missing for: " + "; ".join(parts))
 
 
 @dataclasses.dataclass(frozen=True)
@@ -266,6 +296,13 @@ def _check_algorithms_instantiate(config: RunConfig, registry: dict[str, AlgoInf
         info = registry[algo_cfg.name]
         try:
             info.cls(**algo_cfg.params)
+        except SystemExit as exc:
+            # R4: a constructor that calls sys.exit(...) is a config
+            # problem here (exit 2), naming algorithms[i].params -- never
+            # a raw process exit and never a per-run status="error".
+            raise ConfigError(
+                f"algorithms[{i}].params: constructor called sys.exit({exc.code!r})"
+            ) from None
         except (TypeError, ValueError) as exc:
             raise ConfigError(f"algorithms[{i}].params: {exc}") from None
 
@@ -362,13 +399,20 @@ _ERROR_ROW_NULLS = {
 
 def _load_run_candles(spec: RunSpec):
     if spec.data_source == "synthetic":
-        seed = spec.seed if spec.seed is not None else 0
+        base_seed = spec.seed if spec.seed is not None else 0
+        # §3.10/R1: the per-run seed is the base seed plus a stable
+        # crc32 hash of "instrument|granularity|from" (see plan()'s
+        # comment on `seed`), so every distinct dataset in a batch gets
+        # its own synthetic candle series even though every RunSpec in
+        # the batch shares the same `seed` field.
+        mix_key = f"{spec.instrument}|{spec.granularity}|{to_iso(spec.start)}".encode()
+        run_seed = base_seed + zlib.crc32(mix_key)
         return synthetic_candles(
             start=to_iso(spec.start),
             end=to_iso(spec.end),
             granularity=spec.granularity,
             instrument=spec.instrument,
-            seed=seed,
+            seed=run_seed,
         )
     return cache.load_candles(
         spec.cache_dir, spec.instrument, spec.granularity, spec.start, spec.end
@@ -398,13 +442,17 @@ def _execute_run(spec: RunSpec, run_dir: str) -> dict[str, Any]:
         pip_size, pip_source = resolve_pip_size(spec.instrument, cache_dir=spec.cache_dir)
         result = backtest(algo, candles, spread_pips=spec.spread_pips, pip_size=pip_size)
         stats = compute_stats(result)
-        # Architect carry-over (2): round the pip-valued stats keys once
-        # here, with the exact same fxbt.report.fmt.round6 call
-        # fxbt.report.run_report applies before writing run.json, and
-        # feed that same rounded dict to both write_run_report (which
-        # rounds its own copy again -- a harmless no-op on an
-        # already-rounded value) and this summary row, so the two can
-        # never disagree.
+        # Architect carry-over (2)/m5: round the pip-valued stats keys
+        # once here, on a *copy*, with the exact same
+        # fxbt.report.fmt.round6 call fxbt.report.run_report applies
+        # before writing run.json/report.html. The unrounded `stats`
+        # dict (not this copy) is what actually gets passed to
+        # write_run_report below -- it applies the identical rounding a
+        # second time, to its own copy, which is a harmless no-op on an
+        # already-rounded value and lets the two modules compute from
+        # one shared key tuple (`fxbt.report.summary._STATS_ROUND6_KEYS`
+        # imports `fxbt.report.run_report._STATS_ROUND6_KEYS` directly)
+        # without either ever reaching into the other's private state.
         stats_rounded = round_stats(stats)
 
         from fxbt import __version__ as fxbt_version
@@ -444,11 +492,34 @@ def _execute_run(spec: RunSpec, run_dir: str) -> dict[str, Any]:
             report=f"runs/{spec.run_id}/report.html",
         )
         return row
-    except Exception as exc:  # noqa: BLE001 - one run's failure must not kill the batch
+    except (
+        Exception,
+        SystemExit,
+    ) as exc:  # noqa: BLE001 - one run's failure must not kill the batch
+        # R4: SystemExit is caught alongside Exception so that
+        # sys.exit(n) inside an algorithm's constructor, signals() or
+        # on_candle() becomes this run's own status="error" row with
+        # error.txt, instead of the ProcessPoolExecutor future re-raising
+        # it and the whole batch exiting with that raw exit code.
         run_path.mkdir(parents=True, exist_ok=True)
         (run_path / "error.txt").write_text(traceback.format_exc(), encoding="utf-8")
         row.update(status="error", error=str(exc) or type(exc).__name__, **_ERROR_ROW_NULLS)
         return row
+
+
+def _worker_initializer() -> None:
+    """`ProcessPoolExecutor(initializer=...)` (R6, architect carry-over
+    (4)/D1): pop `OANDA_API_TOKEN` out of a spawn worker's environment
+    before any run code or user algorithm module is imported.
+
+    `spawn` workers inherit a copy of the parent's `os.environ` by
+    default, so without this the token would be present (if set) in
+    every worker even though nothing there ever reads it. Running this
+    *before* `fxbt.discovery.load_by_source` imports the user's module
+    means a malicious or merely curious algorithm file can never read
+    the token from its own process environment either.
+    """
+    os.environ.pop("OANDA_API_TOKEN", None)
 
 
 def _run_all(specs: list[RunSpec], out_path: Path, workers: int) -> list[dict[str, Any]]:
@@ -460,7 +531,9 @@ def _run_all(specs: list[RunSpec], out_path: Path, workers: int) -> list[dict[st
             results[i] = _execute_run(spec, run_dir)
     else:
         ctx = get_context("spawn")
-        with ProcessPoolExecutor(max_workers=workers, mp_context=ctx) as executor:
+        with ProcessPoolExecutor(
+            max_workers=workers, mp_context=ctx, initializer=_worker_initializer
+        ) as executor:
             futures = {
                 executor.submit(_execute_run, spec, run_dir): i for i, spec, run_dir in tasks
             }
@@ -471,12 +544,39 @@ def _run_all(specs: list[RunSpec], out_path: Path, workers: int) -> list[dict[st
     return [results[i] for i in range(len(specs))]
 
 
+_KNOWN_RUN_FILES = ("run.json", "trades.csv", "equity.csv", "report.html", "error.txt")
+
+
+def _clean_existing_run_files(out_path: Path, specs: list[RunSpec]) -> None:
+    """R3 (§3.11, `--overwrite`): before this batch writes anything,
+    delete only the known per-run output files inside each planned
+    run's `runs/<run_id>/` directory, if they already exist from a
+    previous attempt at this exact `--out` directory.
+
+    This is never a recursive delete and never touches any file other
+    than the five named here: a stale `error.txt` or `report.html`
+    left over from a previous run of the *same* `run_id` must not sit
+    next to a fresh result, but a run directory left over from a
+    *different* plan (not in `specs`) is untouched, and nothing in
+    `runs/<run_id>/` outside this exact file list is ever removed.
+    """
+    for spec in specs:
+        run_dir = out_path / "runs" / spec.run_id
+        if not run_dir.is_dir():
+            continue
+        for name in _KNOWN_RUN_FILES:
+            path = run_dir / name
+            if path.exists():
+                path.unlink()
+
+
 def run_batch(
     config: RunConfig,
     out_dir: str | Path,
     *,
     workers: int | None = None,
     offline: bool = False,
+    overwrite: bool = False,
     transport: Any | None = None,
 ) -> BatchResult:
     """Run every backtest `plan(config, registry)` produces, into `out_dir`.
@@ -489,9 +589,14 @@ def run_batch(
     `workers` overrides `config.workers` when given (`<= 1` runs
     in-process; `> 1` uses a `ProcessPoolExecutor(mp_context=spawn)`).
     `offline=True` makes missing OANDA coverage a `CoverageError`
-    instead of fetching it. `transport` is forwarded to the `OandaClient`
-    built for the parent-side fetch (tests only; there is no production
-    override).
+    instead of fetching it. `overwrite=True` (R3) deletes the known
+    per-run files (see `_clean_existing_run_files`) for every run this
+    batch is about to (re)write, before any run starts; the CLI layer
+    is the one that decides whether `out_dir` may be written into at
+    all (the "existing non-empty directory" refusal), so by the time
+    `overwrite` reaches here it has already been granted. `transport`
+    is forwarded to the `OandaClient` built for the parent-side fetch
+    (tests only; there is no production override).
 
     Raises `fxbt.config.ConfigError` (unknown algorithm/parameter, or a
     configured algorithm's parameters that fail to construct it),
@@ -513,6 +618,9 @@ def run_batch(
 
     if config.data.source == "oanda":
         _ensure_oanda_coverage(config, specs, offline=offline, transport=transport)
+
+    if overwrite:
+        _clean_existing_run_files(out_path, specs)
 
     effective_workers = workers if workers is not None else config.workers
     rows = _run_all(specs, out_path, effective_workers)

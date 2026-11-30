@@ -153,6 +153,10 @@ def test_oanda_batch_writes_4_run_dirs_and_summary_files_csv_equals_json(tmp_pat
         data=DataConfig(source="oanda"),
         cache_dir=str(cache_dir),
         workers=2,
+        # Test-hardening: a non-zero spread kills the "spread_pips forced
+        # to 0.0" mutant, which the default spread_pips=0.0 fixture could
+        # never catch.
+        spread_pips=1.5,
     )
     out = tmp_path / "batch"
     transport = _CountingTransport(_oanda_success_handler)
@@ -162,6 +166,8 @@ def test_oanda_batch_writes_4_run_dirs_and_summary_files_csv_equals_json(tmp_pat
     assert isinstance(result, BatchResult)
     assert result.had_error is False
     assert len(result.rows) == 4
+    for row in result.rows:
+        assert row["spread_pips"] == 1.5
 
     run_dirs = sorted((out / "runs").iterdir())
     assert len(run_dirs) == 4
@@ -310,6 +316,101 @@ def test_synthetic_batch_gives_at_least_one_trade_per_run(tmp_path) -> None:
         assert row["trades"] >= 1
 
 
+# ---------------------------------------------------------------------------
+# R1 (§3.10, architect decision B1): the per-run synthetic seed mixes the
+# base seed with a stable crc32 of (instrument, granularity, from), so
+# different datasets in the same batch see different candles even though
+# every RunSpec shares the same base seed.
+# ---------------------------------------------------------------------------
+
+
+def test_r1a_different_instruments_give_different_equity_curves_and_non_proportional_closes(
+    tmp_path,
+) -> None:
+    config = _synthetic_cfg(
+        tmp_path,
+        instruments=("EUR_USD", "GBP_USD"),
+        granularities=("H1",),
+        ranges=(RangeConfig(start=_t("2024-01-01"), end=_t("2024-03-01")),),
+    )
+    out = tmp_path / "batch"
+    result = run_batch(config, out)
+    assert result.had_error is False
+    assert len(result.rows) == 2
+
+    equity_texts = [
+        (out / "runs" / row["run_id"] / "equity.csv").read_text(encoding="utf-8")
+        for row in result.rows
+    ]
+    assert equity_texts[0] != equity_texts[1]
+
+    import numpy as np
+
+    from fxbt.batch import _load_run_candles
+
+    eur_spec, gbp_spec = (
+        dataclasses.replace(
+            _plan_single_spec(config),
+            instrument=result.rows[0]["instrument"],
+        ),
+        dataclasses.replace(
+            _plan_single_spec(config),
+            instrument=result.rows[1]["instrument"],
+        ),
+    )
+    eur_close = _load_run_candles(eur_spec).close
+    gbp_close = _load_run_candles(gbp_spec).close
+    assert not np.allclose(eur_close, gbp_close)
+    ratio = eur_close / gbp_close
+    # Proportional series would give one constant ratio across the whole
+    # window; independently seeded candles do not.
+    assert not np.allclose(ratio, ratio[0])
+
+
+def _plan_single_spec(config: RunConfig):
+    """One `RunSpec` built from `config`'s first algorithm/instrument/
+    granularity/range -- a template the R1 tests `dataclasses.replace`
+    the `instrument` of, to get two specs that share every other field
+    (including the base `seed`)."""
+    from fxbt.batch import plan
+    from fxbt.discovery import discover
+
+    registry = discover(config.algos_dir)
+    return plan(config, registry)[0]
+
+
+def test_r1b_one_runs_candles_equal_synthetic_candles_with_the_crc32_mixed_seed(
+    tmp_path,
+) -> None:
+    import zlib
+
+    from fxbt.batch import _load_run_candles
+    from fxbt.synthetic import synthetic_candles
+    from fxbt.timeutil import to_iso
+
+    config = _synthetic_cfg(
+        tmp_path,
+        instruments=("EUR_USD",),
+        granularities=("H1",),
+        ranges=(RangeConfig(start=_t("2024-01-01"), end=_t("2024-01-08")),),
+    )
+    spec = _plan_single_spec(config)
+
+    expected_seed = spec.seed + zlib.crc32(
+        f"{spec.instrument}|{spec.granularity}|{to_iso(spec.start)}".encode()
+    )
+    expected = synthetic_candles(
+        start=to_iso(spec.start),
+        end=to_iso(spec.end),
+        granularity=spec.granularity,
+        instrument=spec.instrument,
+        seed=expected_seed,
+    )
+    actual = _load_run_candles(spec)
+    assert (actual.close == expected.close).all()
+    assert (actual.time == expected.time).all()
+
+
 def test_workers_1_and_workers_2_give_identical_summary_json(tmp_path) -> None:
     config = _synthetic_cfg(
         tmp_path,
@@ -434,7 +535,7 @@ def test_run_spec_has_no_token_or_secret_shaped_field() -> None:
         assert bad not in field_names
 
 
-def test_canary_token_never_appears_in_any_batch_file_workers_2(tmp_path, capsys) -> None:
+def test_canary_token_never_appears_in_any_batch_file_workers_2(tmp_path, capfd) -> None:
     config = _cfg(
         algorithms=[AlgorithmConfig(name="sma_cross", params={"fast": 5, "slow": 10})],
         instruments=("EUR_USD", "USD_JPY"),
@@ -446,7 +547,11 @@ def test_canary_token_never_appears_in_any_batch_file_workers_2(tmp_path, capsys
     out = tmp_path / "batch"
     run_batch(config, out, transport=httpx.MockTransport(_oanda_success_handler))
 
-    captured = capsys.readouterr()
+    # Test-hardening: capfd (not capsys) captures output at the OS file
+    # descriptor level, which is the only way to see anything a spawn
+    # worker process might write to stdout/stderr -- capsys only
+    # intercepts sys.stdout/sys.stderr in *this* process.
+    captured = capfd.readouterr()
     assert CANARY_TOKEN not in captured.out
     assert CANARY_TOKEN not in captured.err
 

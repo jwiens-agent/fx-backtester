@@ -52,6 +52,13 @@ _FLAGS_FORM_ATTRS = (
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="fxbt run", description="Run a backtest batch.")
     parser.add_argument(
+        "config_positional",
+        nargs="?",
+        metavar="CONFIG",
+        default=None,
+        help="Run config file (YAML or JSON), given positionally. See docs/PLAN.md §3.11.",
+    )
+    parser.add_argument(
         "--config", metavar="FILE", help="Run config file (YAML or JSON). See docs/PLAN.md §3.10."
     )
     parser.add_argument("--algo", metavar="NAME", help="Algorithm name (flags form).")
@@ -114,23 +121,37 @@ def _build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _resolve_config_path(args: argparse.Namespace) -> str | None:
+    """Resolve R2's positional `CONFIG` and `--config FILE` into one
+    path, or raise if both were given."""
+    if args.config_positional and args.config:
+        raise ConfigError("cannot give CONFIG both positionally and as --config")
+    return args.config_positional or args.config
+
+
 def _build_config(args: argparse.Namespace) -> Any:
+    config_path = _resolve_config_path(args)
     flags_given = any(getattr(args, name) for name in _FLAGS_FORM_ATTRS)
-    if args.config and flags_given:
+    if config_path and flags_given:
         raise ConfigError(
-            "--config cannot be combined with --algo/--param/-i/-g/--from/--to/--spread/"
+            "CONFIG/--config cannot be combined with --algo/--param/-i/-g/--from/--to/--spread/"
             "--synthetic/--seed"
         )
-    if not args.config and not (
+    if config_path and args.name is not None:
+        # m7: --name is applied only in the flags form (config_from_args);
+        # silently ignoring it with a config file would be surprising, so
+        # treat it the same as any other flags-form option.
+        raise ConfigError("CONFIG/--config cannot be combined with --name")
+    if not config_path and not (
         args.algo and args.instrument and args.granularity and args.date_from
     ):
         raise ConfigError(
-            "either --config, or --algo, -i/--instrument, -g/--granularity and --from "
+            "either CONFIG/--config, or --algo, -i/--instrument, -g/--granularity and --from "
             "are all required"
         )
 
-    if args.config:
-        config = load_config(args.config)
+    if config_path:
+        config = load_config(config_path)
     else:
         ns = SimpleNamespace(
             algo=args.algo,
@@ -151,10 +172,16 @@ def _build_config(args: argparse.Namespace) -> Any:
         overrides["cache_dir"] = args.cache_dir
     if args.algos_dir is not None:
         overrides["algos_dir"] = args.algos_dir
-    if args.out is not None:
-        overrides["out_dir"] = args.out
     if args.workers is not None:
+        # m3: validate the CLI override the same way the file form does
+        # (dataclasses.replace below bypasses RunConfig's own __post_init__
+        # validation, so an unvalidated override would silently let
+        # --workers 0/-3 through and run in-process).
+        if args.workers < 1:
+            raise ConfigError(f"workers: must be an int >= 1, got {args.workers}")
         overrides["workers"] = args.workers
+    # R3: --out is NOT routed into config.out_dir -- it is the batch
+    # directory itself, resolved directly in main() below.
     if overrides:
         config = dataclasses.replace(config, **overrides)
     return config
@@ -184,6 +211,16 @@ def _format_summary_table(rows: Sequence[dict]) -> str:
     return "\n".join(lines)
 
 
+def _resolve_batch_dir(args: argparse.Namespace, config: Any) -> Path:
+    """R3 (§3.11): `--out DIR` is the batch directory itself, used as
+    given -- never a base that gets a timestamp appended, and never
+    routed into `config.out_dir`. Without `--out`, fall back to the
+    `<config.out_dir>/<UTC timestamp>-<name>` default (`_batch_dir`)."""
+    if args.out is not None:
+        return Path(args.out)
+    return _batch_dir(config)
+
+
 def main(argv: Sequence[str] | None = None, *, transport: Any | None = None) -> int:
     parser = _build_parser()
     args = parser.parse_args(argv)
@@ -201,7 +238,9 @@ def main(argv: Sequence[str] | None = None, *, transport: Any | None = None) -> 
         print(f"fxbt run: {exc}", file=sys.stderr)
         return 2
 
-    batch_dir = _batch_dir(config)
+    batch_dir = _resolve_batch_dir(args, config)
+    # R3: the refusal check runs before discovery, fetch or any write --
+    # this happens here, before run_batch is even called.
     if batch_dir.exists() and any(batch_dir.iterdir()) and not args.overwrite:
         print(
             f"fxbt run: output directory {batch_dir} already exists and is not empty "
@@ -211,7 +250,13 @@ def main(argv: Sequence[str] | None = None, *, transport: Any | None = None) -> 
         return 2
 
     try:
-        result = run_batch(config, batch_dir, offline=args.offline, transport=transport)
+        result = run_batch(
+            config,
+            batch_dir,
+            offline=args.offline,
+            overwrite=args.overwrite,
+            transport=transport,
+        )
     except ConfigError as exc:
         print(f"fxbt run: {exc}", file=sys.stderr)
         return 2

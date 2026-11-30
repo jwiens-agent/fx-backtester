@@ -35,6 +35,7 @@ from pathlib import Path
 from typing import Any
 
 from fxbt.report import fmt
+from fxbt.report.run_report import _STATS_ROUND6_KEYS
 
 __all__ = ["round_stats", "write_batch_files"]
 
@@ -67,18 +68,12 @@ SUMMARY_COLUMNS = (
     "report",
 )
 
-#: The same pip-valued §3.6 stats keys `fxbt.report.run_report` rounds
-#: before writing run.json/report.html (T9-D1). `win_rate` and
-#: `profit_factor` are ratios, not pip values, and are deliberately
-#: excluded (same decision, same exclusion).
-_STATS_ROUND6_KEYS = (
-    "total_pips",
-    "max_drawdown_pips",
-    "avg_win",
-    "avg_loss",
-    "best_trade",
-    "worst_trade",
-)
+#: m5: the *same* tuple object `fxbt.report.run_report`'s private
+#: `_round_stats` uses before writing run.json/report.html -- imported,
+#: not re-typed, so the two modules can never drift onto two different
+#: key lists for "the pip-valued §3.6 stats keys that get round6'd".
+#: `win_rate` and `profit_factor` are ratios, not pip values, and are
+#: deliberately excluded (same decision, same exclusion).
 
 
 def round_stats(stats: dict) -> dict:
@@ -194,12 +189,17 @@ def _summary_display(row: dict, col: str) -> str:
         return fmt.fmt_percent(row[col])
     if col == "profit_factor":
         value = row[col]
-        # The summary row has no separate "wins" count (unlike the
-        # per-run report.html, which does), so this display -- unlike
-        # fmt.fmt_profit_factor's richer null/"infinite" distinction --
-        # just shows "n/a" for the null case; see runs/<run_id>/report.html
-        # for the wins-aware "∞" vs "n/a" distinction.
-        return "n/a" if value is None else f"{float(value):.2f}"
+        # R5 (§3.13, architect decision B5): null is "∞" when the run
+        # had wins, "n/a" when it did not. The summary row has no
+        # separate wins count, but `avg_win` is non-null exactly when
+        # `wins > 0` (fxbt.stats.compute_stats only sets avg_win when
+        # there is at least one winning trade), so that is enough to
+        # derive "has wins" without a new CSV column. Reuses
+        # fmt.fmt_profit_factor -- the exact same formatting
+        # `runs/<run_id>/report.html` uses -- rather than a second,
+        # independent "n/a"-only formatting path.
+        wins = 1 if row.get("avg_win") is not None else 0
+        return fmt.fmt_profit_factor(value, wins)
     pip_cols = (
         "total_pips",
         "max_drawdown_pips",
