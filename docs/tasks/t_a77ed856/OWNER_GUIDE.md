@@ -130,8 +130,8 @@ more than 6 decimals** (round 1 had 3,107 of 3,108); the last `equity.csv`
 
 ## CI and PR
 
-- Branch: `feat/t9-report`. Commit: `df7fbc67666618fb4d03a2d511d4f18cc9159d93`.
-- CI run: see `gh api "repos/jwiens-agent/fx-backtester/actions/runs?head_sha=df7fbc67666618fb4d03a2d511d4f18cc9159d93"`
+- Branch: `feat/t9-report`. Commit: `f2d28d44880b3b33b7a8ef0fb499d9b6aec3bc02`.
+- CI run: see `gh api "repos/jwiens-agent/fx-backtester/actions/runs?head_sha=f2d28d44880b3b33b7a8ef0fb499d9b6aec3bc02"`
   for `lint`, `test (3.11)`, `test (3.13)`, `ci`, all expected `success`.
 - PR: https://github.com/jwiens-agent/fx-backtester/pull/15 (unchanged, no
   new PR opened for this correction round).

@@ -1,6 +1,6 @@
 # TEST_HANDOFF.md — T9 correction round 1 (card t_a77ed856)
 
-Branch: `feat/t9-report`. Commit: `df7fbc67666618fb4d03a2d511d4f18cc9159d93`.
+Branch: `feat/t9-report`. Commit: `f2d28d44880b3b33b7a8ef0fb499d9b6aec3bc02`.
 PR: https://github.com/jwiens-agent/fx-backtester/pull/15 (no new PR for
 this correction round). Scope: `src/fxbt/report/run_report.py` and
 `tests/report/test_run_report.py` only, plus the `docs/tasks/t_642c148d/*`
@@ -108,7 +108,7 @@ Expected: **1007 passed**.
 ## CI on exact head
 
 ```
-gh api "repos/jwiens-agent/fx-backtester/actions/runs?head_sha=df7fbc67666618fb4d03a2d511d4f18cc9159d93"
+gh api "repos/jwiens-agent/fx-backtester/actions/runs?head_sha=f2d28d44880b3b33b7a8ef0fb499d9b6aec3bc02"
 ```
 then its jobs:
 
