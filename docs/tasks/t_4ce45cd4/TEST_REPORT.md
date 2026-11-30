@@ -212,11 +212,27 @@ the same zero-steps/instant-failure signature on every branch, not just
 this one. This confirms the pattern is external to this change (a runner/
 dispatch outage), not a real test regression introduced by T18.
 
-**This review's own new commit has not yet been pushed/re-checked against
-CI** at the time of writing this report — see "Unclear / minor notes"
-below for the exact head this review's push lands on and what the next
-reviewer (architect, card t_497b1625) should re-check once Actions
-capacity returns.
+**Update after retrigger:** the maintainer confirmed the real cause was
+the private-repo Actions usage quota, not an outage, and made the repo
+public (`gh repo view jwiens-agent/fx-backtester --json visibility` ->
+`PUBLIC`). An empty commit was pushed on top of `ae66d545`
+(`ci: retrigger after repo went public`), landing at new exact head
+`6a7e148d7ca67aa946606b0526a00818297f4896`. CI was watched live via
+`gh pr checks 21 --watch` and confirmed via:
+
+```bash
+gh api "repos/jwiens-agent/fx-backtester/actions/runs?head_sha=6a7e148d7ca67aa946606b0526a00818297f4896" \
+  -q '.workflow_runs[] | {name, status, conclusion, head_sha}'
+# -> {"conclusion":"success","head_sha":"6a7e148d7ca67aa946606b0526a00818297f4896","name":"CI","status":"completed"}
+
+gh api "repos/jwiens-agent/fx-backtester/actions/runs/46537466048/jobs" -q '.jobs[] | {name, conclusion}'
+# -> lint: success, test (3.13): success, test (3.11): success, ci: success
+```
+
+All four required jobs (`lint`, `test (3.11)`, `test (3.13)`, `ci`) are
+**green on the exact PR head** (`headRefOid` == `6a7e148d7ca67aa946606b0526a00818297f4896`,
+confirmed via `gh pr view 21 --json headRefOid`). CI is no longer a
+blocker.
 
 ## Issues found
 
@@ -236,12 +252,14 @@ this review's new one.
   exactly `-13.0` — but it is easy to misread at a glance; worth a one-line
   clarification in a future pass if the architect wants one. This is a
   non-blocking documentation nit, not a defect.
-- CI is blocked by what both the developer and this review independently
-  confirmed is a repo-wide Actions outage (zero-step, 2-3s "failures" on
-  every recent branch since 22:38:57Z run #95). The architect/next reviewer
-  must re-run `gh api ".../actions/runs?head_sha=<final head>"` once
-  capacity returns and get real green jobs (`lint`, `test (3.11)`,
-  `test (3.13)`, `ci`) before accepting — this report does **not** claim
-  CI is green, only that local verification (fresh venv, full suite,
-  lint, format, 18 independent tests, manual CLI walkthrough) passes at
-  both the developer's head and this review's own commit.
+- CI was initially blocked by what both the developer and this review
+  independently confirmed was a zero-step dispatch failure (every recent
+  branch since 22:38:57Z run #95). The maintainer identified the true
+  cause as the private-repo Actions usage quota and made the repo public.
+  After pushing an empty retrigger commit on top of this review's
+  verification commit (new exact head
+  `6a7e148d7ca67aa946606b0526a00818297f4896`), all four required jobs
+  (`lint`, `test (3.11)`, `test (3.13)`, `ci`) ran for real and passed —
+  confirmed via `gh pr checks 21 --watch` and `gh api
+  "repos/jwiens-agent/fx-backtester/actions/runs?head_sha=6a7e148d7ca67aa946606b0526a00818297f4896"`.
+  CI is green on the exact PR head; no further CI follow-up is needed.
