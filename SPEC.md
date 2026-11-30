@@ -37,7 +37,7 @@ The owner, a single developer-trader running it locally from a CLI or Python. No
 ## Example algorithms (all three required, each with tests)
 1. SMA crossover (fast/slow), long and short, multiplier 1.
 2. RSI mean reversion (buy oversold, sell overbought, exit at midline).
-3. Donchian channel breakout with a volatility-scaled multiplier (ATR-based), demonstrating position-size modulation.
+3. Donchian channel breakout with a volatility-scaled multiplier (ATR-based), demonstrating position-size modulation, and a volume filter: only take a breakout when candle volume exceeds its N-period moving average. (Owner requirement: at least one example must use volume; its tests must show volume changing the signals.)
 
 ## Acceptance criteria
 1. `pip install -e .` works on Python 3.11+; a README explains setup, token, and a 5-minute quickstart.
