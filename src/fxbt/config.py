@@ -1,0 +1,420 @@
+"""Run config: YAML/JSON file or CLI flags -> RunConfig (docs/PLAN.md §3.10).
+
+`load_config(path)` reads a YAML or JSON run config file. `config_from_args(ns)`
+builds the equivalent `RunConfig` from a parsed CLI-flags namespace (the §3.10
+"CLI flags form"). Both funnel through the same `_run_config_from_dict`, so a
+YAML file, the equivalent JSON file, and the equivalent CLI flags all produce
+an equal `RunConfig` -- there is exactly one place that implements the rules.
+
+Every validation error is a `ConfigError` (a `ValueError` subclass) whose
+message starts with the offending field's path, e.g.
+`"algorithms[1].spread_pips.default: must be a finite number >= 0, got -1.0"`.
+Unknown-algorithm and unknown-parameter checks need the algorithm registry and
+so are **not** done here; they happen in `fxbt.batch.plan`, which is the only
+place that has both a `RunConfig` and a registry.
+
+YAML loading uses `yaml.safe_load` only (never `yaml.load` / `yaml.unsafe_load`
+/ `yaml.full_load`), so a config file can never construct an arbitrary Python
+object.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import json
+import math
+import os
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+from fxbt.instruments import validate_instrument_name
+from fxbt.timeutil import granularity_seconds, parse_utc
+
+#: §3.10 defaults.
+DEFAULT_CACHE_DIR = ".fxbt/cache"
+DEFAULT_ALGOS_DIR = "algos"
+DEFAULT_OUT_DIR = "reports"
+DEFAULT_SPREAD_PIPS = 0.0
+DATA_SOURCES = ("oanda", "synthetic")
+
+_TOP_LEVEL_KEYS = frozenset(
+    {
+        "name",
+        "data",
+        "cache_dir",
+        "algos_dir",
+        "out_dir",
+        "workers",
+        "spread_pips",
+        "algorithms",
+        "instruments",
+        "granularities",
+        "ranges",
+    }
+)
+_DATA_KEYS = frozenset({"source", "seed"})
+_ALGORITHM_KEYS = frozenset({"name", "params", "spread_pips"})
+_RANGE_KEYS = frozenset({"from", "to"})
+
+
+class ConfigError(ValueError):
+    """A run-config validation error. The message starts with the field path."""
+
+
+def _default_workers() -> int:
+    return min(4, os.cpu_count() or 1)
+
+
+@dataclasses.dataclass(frozen=True)
+class DataConfig:
+    """`data:` block (docs/PLAN.md §3.10)."""
+
+    source: str = "oanda"
+    seed: int | None = None
+
+
+@dataclasses.dataclass(frozen=True)
+class AlgorithmConfig:
+    """One entry of the `algorithms:` list (docs/PLAN.md §3.10)."""
+
+    name: str
+    params: dict[str, Any] = dataclasses.field(default_factory=dict)
+    #: `None` means "inherit the top-level `RunConfig.spread_pips`".
+    spread_pips: float | dict[str, float] | None = None
+
+
+@dataclasses.dataclass(frozen=True)
+class RangeConfig:
+    """One entry of the `ranges:` list; half-open `[start, end)`."""
+
+    start: Any  # np.datetime64[s]
+    end: Any  # np.datetime64[s]
+
+
+@dataclasses.dataclass(frozen=True)
+class RunConfig:
+    """A fully validated, normalized run config (docs/PLAN.md §3.10)."""
+
+    name: str | None
+    data: DataConfig
+    cache_dir: str
+    algos_dir: str
+    out_dir: str
+    workers: int
+    spread_pips: float | dict[str, float]
+    algorithms: tuple[AlgorithmConfig, ...]
+    instruments: tuple[str, ...]
+    granularities: tuple[str, ...]
+    ranges: tuple[RangeConfig, ...]
+
+
+def _unknown_key_error(path: str, bad_key: str, allowed: frozenset[str]) -> ConfigError:
+    valid = ", ".join(sorted(allowed))
+    return ConfigError(f"{path}.{bad_key}: unknown key (valid: {valid})")
+
+
+def _require_mapping(value: Any, path: str) -> dict[str, Any]:
+    if not isinstance(value, dict):
+        raise ConfigError(f"{path}: must be a mapping, got {type(value).__name__}")
+    return value
+
+
+def _check_known_keys(mapping: dict[str, Any], allowed: frozenset[str], path: str) -> None:
+    for key in mapping:
+        if not isinstance(key, str) or key not in allowed:
+            raise _unknown_key_error(path, str(key), allowed)
+
+
+def _validate_number(
+    path: str, value: Any, *, minimum: float | None = None, allow_equal: bool = True
+) -> float:
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        raise ConfigError(f"{path}: must be a number, got {type(value).__name__}")
+    number = float(value)
+    if math.isnan(number) or math.isinf(number):
+        raise ConfigError(f"{path}: must be a finite number, got {number}")
+    if minimum is not None:
+        if allow_equal and number < minimum:
+            raise ConfigError(f"{path}: must be a finite number >= {minimum}, got {number}")
+        if not allow_equal and number <= minimum:
+            raise ConfigError(f"{path}: must be a finite number > {minimum}, got {number}")
+    return number
+
+
+def _validate_int(path: str, value: Any, *, minimum: int | None = None) -> int:
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ConfigError(f"{path}: must be an int, got {type(value).__name__}")
+    if minimum is not None and value < minimum:
+        raise ConfigError(f"{path}: must be an int >= {minimum}, got {value}")
+    return value
+
+
+def _validate_str(path: str, value: Any, *, allow_empty: bool = False) -> str:
+    if not isinstance(value, str):
+        raise ConfigError(f"{path}: must be a string, got {type(value).__name__}")
+    if not allow_empty and not value:
+        raise ConfigError(f"{path}: must be a non-empty string")
+    return value
+
+
+def _validate_instrument(path: str, value: Any) -> str:
+    name = _validate_str(path, value)
+    try:
+        validate_instrument_name(name)
+    except ValueError as exc:
+        raise ConfigError(f"{path}: {exc}") from None
+    return name
+
+
+def _validate_granularity(path: str, value: Any) -> str:
+    name = _validate_str(path, value)
+    try:
+        granularity_seconds(name)
+    except ValueError as exc:
+        raise ConfigError(f"{path}: {exc}") from None
+    return name
+
+
+def _validate_spread(path: str, value: Any) -> float | dict[str, float]:
+    """Validate a `spread_pips` value: a number, or a per-instrument mapping."""
+    if isinstance(value, dict):
+        resolved: dict[str, float] = {}
+        for key, number in value.items():
+            if not isinstance(key, str):
+                raise ConfigError(f"{path}: mapping keys must be strings, got {key!r}")
+            if key != "default":
+                _validate_instrument(f"{path}.{key}", key)
+            resolved[key] = _validate_number(f"{path}.{key}", number, minimum=0.0)
+        return resolved
+    return _validate_number(path, value, minimum=0.0)
+
+
+def _validate_range(value: Any, path: str) -> RangeConfig:
+    mapping = _require_mapping(value, path)
+    _check_known_keys(mapping, _RANGE_KEYS, path)
+    if "from" not in mapping:
+        raise ConfigError(f"{path}: missing required key 'from'")
+    if "to" not in mapping:
+        raise ConfigError(f"{path}: missing required key 'to'")
+    raw_start, raw_end = mapping["from"], mapping["to"]
+    try:
+        start = parse_utc(raw_start)
+    except (TypeError, ValueError) as exc:
+        raise ConfigError(f"{path}.from: {exc}") from None
+    try:
+        end = parse_utc(raw_end)
+    except (TypeError, ValueError) as exc:
+        raise ConfigError(f"{path}.to: {exc}") from None
+    if not start < end:
+        raise ConfigError(
+            f"{path}: from must be before to (got from={raw_start!r}, to={raw_end!r})"
+        )
+    return RangeConfig(start=start, end=end)
+
+
+def _validate_algorithm(value: Any, path: str) -> AlgorithmConfig:
+    mapping = _require_mapping(value, path)
+    _check_known_keys(mapping, _ALGORITHM_KEYS, path)
+    if "name" not in mapping:
+        raise ConfigError(f"{path}: missing required key 'name'")
+    name = _validate_str(f"{path}.name", mapping["name"])
+    params_raw = mapping.get("params", {})
+    params = _require_mapping(params_raw, f"{path}.params")
+    for key in params:
+        if not isinstance(key, str):
+            raise ConfigError(f"{path}.params: parameter names must be strings, got {key!r}")
+    spread_pips = None
+    if "spread_pips" in mapping:
+        spread_pips = _validate_spread(f"{path}.spread_pips", mapping["spread_pips"])
+    return AlgorithmConfig(name=name, params=dict(params), spread_pips=spread_pips)
+
+
+def _validate_data(value: Any, path: str) -> DataConfig:
+    if value is None:
+        return DataConfig()
+    mapping = _require_mapping(value, path)
+    _check_known_keys(mapping, _DATA_KEYS, path)
+    source = mapping.get("source", "oanda")
+    source = _validate_str(f"{path}.source", source)
+    if source not in DATA_SOURCES:
+        raise ConfigError(
+            f"{path}.source: unknown data source {source!r} (valid: {', '.join(DATA_SOURCES)})"
+        )
+    seed = mapping.get("seed")
+    if seed is not None:
+        seed = _validate_int(f"{path}.seed", seed, minimum=0)
+    return DataConfig(source=source, seed=seed)
+
+
+def _run_config_from_dict(raw: Any) -> RunConfig:
+    mapping = _require_mapping(raw, "<config>")
+    _check_known_keys(mapping, _TOP_LEVEL_KEYS, "<config>")
+
+    name = mapping.get("name")
+    if name is not None:
+        name = _validate_str("name", name)
+
+    data = _validate_data(mapping.get("data"), "data")
+
+    cache_dir = _validate_str("cache_dir", mapping.get("cache_dir", DEFAULT_CACHE_DIR))
+    algos_dir = _validate_str("algos_dir", mapping.get("algos_dir", DEFAULT_ALGOS_DIR))
+    out_dir = _validate_str("out_dir", mapping.get("out_dir", DEFAULT_OUT_DIR))
+
+    workers_raw = mapping.get("workers")
+    workers = (
+        _default_workers()
+        if workers_raw is None
+        else _validate_int("workers", workers_raw, minimum=1)
+    )
+
+    spread_pips = _validate_spread("spread_pips", mapping.get("spread_pips", DEFAULT_SPREAD_PIPS))
+
+    algorithms_raw = mapping.get("algorithms")
+    if not isinstance(algorithms_raw, list) or not algorithms_raw:
+        raise ConfigError("algorithms: must be a non-empty list")
+    algorithms = tuple(
+        _validate_algorithm(item, f"algorithms[{i}]") for i, item in enumerate(algorithms_raw)
+    )
+
+    instruments_raw = mapping.get("instruments")
+    if not isinstance(instruments_raw, list) or not instruments_raw:
+        raise ConfigError("instruments: must be a non-empty list")
+    instruments = tuple(
+        _validate_instrument(f"instruments[{i}]", item) for i, item in enumerate(instruments_raw)
+    )
+
+    granularities_raw = mapping.get("granularities")
+    if not isinstance(granularities_raw, list) or not granularities_raw:
+        raise ConfigError("granularities: must be a non-empty list")
+    granularities = tuple(
+        _validate_granularity(f"granularities[{i}]", item)
+        for i, item in enumerate(granularities_raw)
+    )
+
+    ranges_raw = mapping.get("ranges")
+    if not isinstance(ranges_raw, list) or not ranges_raw:
+        raise ConfigError("ranges: must be a non-empty list")
+    ranges = tuple(_validate_range(item, f"ranges[{i}]") for i, item in enumerate(ranges_raw))
+
+    return RunConfig(
+        name=name,
+        data=data,
+        cache_dir=cache_dir,
+        algos_dir=algos_dir,
+        out_dir=out_dir,
+        workers=workers,
+        spread_pips=spread_pips,
+        algorithms=algorithms,
+        instruments=instruments,
+        granularities=granularities,
+        ranges=ranges,
+    )
+
+
+def load_config(path: str | Path) -> RunConfig:
+    """Load a YAML (`.yaml`/`.yml`) or JSON (`.json`) run config file.
+
+    Raises `ConfigError` for an unsupported extension, a top-level value that
+    is not a mapping, an unknown key, or any other validation failure, with
+    the field path at the start of the message. YAML is parsed with
+    `yaml.safe_load` only.
+    """
+    path = Path(path)
+    suffix = path.suffix.lower()
+    text = path.read_text(encoding="utf-8")
+    if suffix in (".yaml", ".yml"):
+        raw = yaml.safe_load(text)
+    elif suffix == ".json":
+        raw = json.loads(text)
+    else:
+        raise ConfigError(
+            f"{path}: unsupported config file extension {path.suffix!r} "
+            "(expected .yaml, .yml or .json)"
+        )
+    if raw is None:
+        raw = {}
+    return _run_config_from_dict(raw)
+
+
+def _parse_cli_param(item: str) -> tuple[str, Any]:
+    key, sep, raw_value = item.partition("=")
+    if not sep:
+        raise ConfigError(f"--param {item!r}: must be of the form key=value")
+    if not key:
+        raise ConfigError(f"--param {item!r}: key must not be empty")
+    # §3.10: "--param values are parsed as YAML scalars."
+    value = yaml.safe_load(raw_value)
+    return key, value
+
+
+def config_from_args(ns: object) -> RunConfig:
+    """Build a `RunConfig` from a parsed CLI-flags namespace (docs/PLAN.md §3.10).
+
+    `ns` is read with `getattr`/defaults, so any object with the right
+    attributes works (an `argparse.Namespace`, a `types.SimpleNamespace`, or a
+    test double). Expected attributes, all optional unless noted:
+
+    - `algo` (str, required): the single algorithm name.
+    - `param` (list[str]): repeated `key=value` strings, parsed as YAML
+      scalars, collected into that algorithm's `params`.
+    - `instrument` (list[str], required, non-empty): `-i`.
+    - `granularity` (list[str], required, non-empty): `-g`.
+    - `from_`, `to` (str, required): the single date range.
+    - `spread` (float | None): top-level `spread_pips`.
+    - `synthetic` (bool): `data.source = "synthetic"` when true, else `"oanda"`.
+    - `seed` (int | None): `data.seed`.
+    - `cache_dir`, `algos_dir`, `out_dir` (str | None).
+    - `workers` (int | None).
+    - `name` (str | None).
+
+    Builds exactly the same kind of raw mapping `load_config` would get from
+    a file, then validates it through the same code path, so the flags form
+    and the file form of an equivalent config produce an equal `RunConfig`.
+    """
+    algo_name = getattr(ns, "algo", None)
+    if not algo_name:
+        raise ConfigError("algo: required when using CLI flags")
+
+    params: dict[str, Any] = {}
+    for item in getattr(ns, "param", None) or []:
+        key, value = _parse_cli_param(item)
+        params[key] = value
+
+    algorithm: dict[str, Any] = {"name": algo_name, "params": params}
+    spread = getattr(ns, "spread", None)
+
+    raw: dict[str, Any] = {
+        "data": {
+            "source": "synthetic" if getattr(ns, "synthetic", False) else "oanda",
+        },
+        "algorithms": [algorithm],
+        "instruments": list(getattr(ns, "instrument", None) or []),
+        "granularities": list(getattr(ns, "granularity", None) or []),
+        "ranges": [{"from": getattr(ns, "from_", None), "to": getattr(ns, "to", None)}],
+    }
+
+    seed = getattr(ns, "seed", None)
+    if seed is not None:
+        raw["data"]["seed"] = seed
+    if spread is not None:
+        raw["spread_pips"] = spread
+
+    name = getattr(ns, "name", None)
+    if name is not None:
+        raw["name"] = name
+    cache_dir = getattr(ns, "cache_dir", None)
+    if cache_dir is not None:
+        raw["cache_dir"] = cache_dir
+    algos_dir = getattr(ns, "algos_dir", None)
+    if algos_dir is not None:
+        raw["algos_dir"] = algos_dir
+    out_dir = getattr(ns, "out_dir", None)
+    if out_dir is not None:
+        raw["out_dir"] = out_dir
+    workers = getattr(ns, "workers", None)
+    if workers is not None:
+        raw["workers"] = workers
+
+    return _run_config_from_dict(raw)

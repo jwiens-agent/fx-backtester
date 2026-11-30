@@ -1,0 +1,471 @@
+"""Tests for fxbt.config (docs/PLAN.md §8 T14, contract §3.10)."""
+
+from __future__ import annotations
+
+import json
+from types import SimpleNamespace
+
+import pytest
+import yaml
+
+from fxbt.config import (
+    AlgorithmConfig,
+    ConfigError,
+    DataConfig,
+    RangeConfig,
+    config_from_args,
+    load_config,
+)
+
+YAML_TEXT = """
+name: majors-h1-m15
+data:
+  source: oanda
+cache_dir: .fxbt/cache
+algos_dir: algos
+out_dir: reports
+workers: 2
+spread_pips: {EUR_USD: 1.2, default: 0.8}
+algorithms:
+  - name: sma_cross
+    params: {fast: 10, slow: 30}
+  - name: donchian_atr
+    params: {period: 20}
+    spread_pips: 1.0
+instruments: [EUR_USD, USD_JPY]
+granularities: [H1, M15]
+ranges:
+  - {from: 2024-01-01, to: 2024-07-01}
+"""
+
+
+def _as_dict(text: str) -> dict:
+    return yaml.safe_load(text)
+
+
+def test_yaml_and_json_forms_give_equal_run_configs(tmp_path) -> None:
+    yaml_path = tmp_path / "cfg.yaml"
+    yaml_path.write_text(YAML_TEXT)
+
+    json_path = tmp_path / "cfg.json"
+    json_path.write_text(json.dumps(_as_dict(YAML_TEXT), default=str))
+
+    cfg_yaml = load_config(yaml_path)
+    cfg_json = load_config(json_path)
+    assert cfg_yaml == cfg_json
+
+
+def test_load_config_full_shape(tmp_path) -> None:
+    path = tmp_path / "cfg.yaml"
+    path.write_text(YAML_TEXT)
+    cfg = load_config(path)
+
+    assert cfg.name == "majors-h1-m15"
+    assert cfg.data == DataConfig(source="oanda", seed=None)
+    assert cfg.cache_dir == ".fxbt/cache"
+    assert cfg.algos_dir == "algos"
+    assert cfg.out_dir == "reports"
+    assert cfg.workers == 2
+    assert cfg.spread_pips == {"EUR_USD": 1.2, "default": 0.8}
+    assert cfg.algorithms == (
+        AlgorithmConfig(name="sma_cross", params={"fast": 10, "slow": 30}, spread_pips=None),
+        AlgorithmConfig(name="donchian_atr", params={"period": 20}, spread_pips=1.0),
+    )
+    assert cfg.instruments == ("EUR_USD", "USD_JPY")
+    assert cfg.granularities == ("H1", "M15")
+    assert len(cfg.ranges) == 1
+    assert isinstance(cfg.ranges[0], RangeConfig)
+
+
+def test_defaults_when_optional_keys_are_omitted(tmp_path) -> None:
+    minimal = {
+        "algorithms": [{"name": "sma_cross"}],
+        "instruments": ["EUR_USD"],
+        "granularities": ["H1"],
+        "ranges": [{"from": "2024-01-01", "to": "2024-02-01"}],
+    }
+    path = tmp_path / "cfg.yaml"
+    path.write_text(yaml.safe_dump(minimal))
+    cfg = load_config(path)
+
+    assert cfg.name is None
+    assert cfg.data.source == "oanda"
+    assert cfg.data.seed is None
+    assert cfg.cache_dir == ".fxbt/cache"
+    assert cfg.algos_dir == "algos"
+    assert cfg.out_dir == "reports"
+    assert cfg.spread_pips == 0.0
+    assert cfg.algorithms[0].params == {}
+    assert cfg.algorithms[0].spread_pips is None
+
+
+def test_unsupported_extension_raises(tmp_path) -> None:
+    path = tmp_path / "cfg.toml"
+    path.write_text("x = 1")
+    with pytest.raises(ConfigError, match="unsupported config file extension"):
+        load_config(path)
+
+
+def test_yaml_loader_is_safe_load_only(tmp_path, monkeypatch) -> None:
+    """A config file can never trigger an unsafe YAML constructor.
+
+    This would fail under the mutant "use yaml.load/yaml.unsafe_load
+    instead of yaml.safe_load": patching yaml.safe_load to a stub that
+    raises makes load_config fail, proving load_config actually calls
+    yaml.safe_load (and not some other loader) on the file text.
+    """
+    path = tmp_path / "cfg.yaml"
+    path.write_text(YAML_TEXT)
+
+    def _boom(_text):
+        raise AssertionError("yaml.safe_load must be used")
+
+    monkeypatch.setattr(yaml, "safe_load", _boom)
+    with pytest.raises(AssertionError, match="yaml.safe_load must be used"):
+        load_config(path)
+
+
+# ---------------------------------------------------------------------------
+# Structural validation errors (field path + message)
+# ---------------------------------------------------------------------------
+
+
+def _write_and_load(tmp_path, data: dict):
+    path = tmp_path / "cfg.yaml"
+    path.write_text(yaml.safe_dump(data))
+    return load_config(path)
+
+
+def _base_config(**overrides) -> dict:
+    cfg = {
+        "algorithms": [{"name": "sma_cross", "params": {"fast": 10, "slow": 30}}],
+        "instruments": ["EUR_USD"],
+        "granularities": ["H1"],
+        "ranges": [{"from": "2024-01-01", "to": "2024-02-01"}],
+    }
+    cfg.update(overrides)
+    return cfg
+
+
+def test_unknown_top_level_key(tmp_path) -> None:
+    with pytest.raises(ConfigError, match=r"<config>\.bogus: unknown key"):
+        _write_and_load(tmp_path, _base_config(bogus=1))
+
+
+def test_unknown_data_key(tmp_path) -> None:
+    with pytest.raises(ConfigError, match=r"data\.weird: unknown key"):
+        _write_and_load(tmp_path, _base_config(data={"weird": True}))
+
+
+def test_unknown_algorithm_entry_key(tmp_path) -> None:
+    cfg = _base_config()
+    cfg["algorithms"][0]["bogus"] = 1
+    with pytest.raises(ConfigError, match=r"algorithms\[0\]\.bogus: unknown key"):
+        _write_and_load(tmp_path, cfg)
+
+
+def test_unknown_range_key(tmp_path) -> None:
+    cfg = _base_config(ranges=[{"from": "2024-01-01", "to": "2024-02-01", "bogus": 1}])
+    with pytest.raises(ConfigError, match=r"ranges\[0\]\.bogus: unknown key"):
+        _write_and_load(tmp_path, cfg)
+
+
+def test_bad_instrument_format(tmp_path) -> None:
+    with pytest.raises(ConfigError, match=r"instruments\[0\]: invalid instrument name"):
+        _write_and_load(tmp_path, _base_config(instruments=["eurusd"]))
+
+
+def test_bad_granularity(tmp_path) -> None:
+    with pytest.raises(ConfigError, match=r"granularities\[0\]: invalid granularity"):
+        _write_and_load(tmp_path, _base_config(granularities=["H5"]))
+
+
+def test_from_not_before_to(tmp_path) -> None:
+    cfg = _base_config(ranges=[{"from": "2024-07-01", "to": "2024-01-01"}])
+    with pytest.raises(ConfigError, match=r"ranges\[0\]: from must be before to"):
+        _write_and_load(tmp_path, cfg)
+
+
+def test_from_equal_to_is_rejected(tmp_path) -> None:
+    """from == to is also rejected: the range must be non-empty."""
+    cfg = _base_config(ranges=[{"from": "2024-01-01", "to": "2024-01-01"}])
+    with pytest.raises(ConfigError, match=r"ranges\[0\]: from must be before to"):
+        _write_and_load(tmp_path, cfg)
+
+
+def test_empty_algorithms_list_rejected(tmp_path) -> None:
+    with pytest.raises(ConfigError, match="algorithms: must be a non-empty list"):
+        _write_and_load(tmp_path, _base_config(algorithms=[]))
+
+
+def test_empty_instruments_list_rejected(tmp_path) -> None:
+    with pytest.raises(ConfigError, match="instruments: must be a non-empty list"):
+        _write_and_load(tmp_path, _base_config(instruments=[]))
+
+
+def test_empty_granularities_list_rejected(tmp_path) -> None:
+    with pytest.raises(ConfigError, match="granularities: must be a non-empty list"):
+        _write_and_load(tmp_path, _base_config(granularities=[]))
+
+
+def test_empty_ranges_list_rejected(tmp_path) -> None:
+    with pytest.raises(ConfigError, match="ranges: must be a non-empty list"):
+        _write_and_load(tmp_path, _base_config(ranges=[]))
+
+
+def test_algorithm_missing_name_key(tmp_path) -> None:
+    cfg = _base_config(algorithms=[{"params": {}}])
+    with pytest.raises(ConfigError, match=r"algorithms\[0\]: missing required key 'name'"):
+        _write_and_load(tmp_path, cfg)
+
+
+def test_range_missing_from_key(tmp_path) -> None:
+    cfg = _base_config(ranges=[{"to": "2024-02-01"}])
+    with pytest.raises(ConfigError, match=r"ranges\[0\]: missing required key 'from'"):
+        _write_and_load(tmp_path, cfg)
+
+
+def test_range_missing_to_key(tmp_path) -> None:
+    cfg = _base_config(ranges=[{"from": "2024-01-01"}])
+    with pytest.raises(ConfigError, match=r"ranges\[0\]: missing required key 'to'"):
+        _write_and_load(tmp_path, cfg)
+
+
+def test_top_level_must_be_a_mapping(tmp_path) -> None:
+    path = tmp_path / "cfg.yaml"
+    path.write_text(yaml.safe_dump([1, 2, 3]))
+    with pytest.raises(ConfigError, match="must be a mapping"):
+        load_config(path)
+
+
+def test_empty_file_is_a_config_error(tmp_path) -> None:
+    path = tmp_path / "cfg.yaml"
+    path.write_text("")
+    with pytest.raises(ConfigError):
+        load_config(path)
+
+
+# ---------------------------------------------------------------------------
+# workers
+# ---------------------------------------------------------------------------
+
+
+def test_workers_default_is_min_4_cpu_count(tmp_path, monkeypatch) -> None:
+    import os
+
+    monkeypatch.setattr(os, "cpu_count", lambda: 2)
+    cfg = _write_and_load(tmp_path, _base_config())
+    assert cfg.workers == 2
+
+    monkeypatch.setattr(os, "cpu_count", lambda: 64)
+    cfg = _write_and_load(tmp_path, _base_config())
+    assert cfg.workers == 4
+
+
+def test_workers_zero_is_rejected(tmp_path) -> None:
+    with pytest.raises(ConfigError, match=r"workers: must be an int"):
+        _write_and_load(tmp_path, _base_config(workers=0))
+
+
+def test_workers_bool_is_rejected(tmp_path) -> None:
+    with pytest.raises(ConfigError, match=r"workers: must be an int"):
+        _write_and_load(tmp_path, _base_config(workers=True))
+
+
+def test_workers_float_is_rejected(tmp_path) -> None:
+    with pytest.raises(ConfigError, match=r"workers: must be an int"):
+        _write_and_load(tmp_path, _base_config(workers=2.5))
+
+
+# ---------------------------------------------------------------------------
+# spread_pips: scalar, mapping, invalid values
+# ---------------------------------------------------------------------------
+
+
+def test_spread_pips_scalar(tmp_path) -> None:
+    cfg = _write_and_load(tmp_path, _base_config(spread_pips=0.8))
+    assert cfg.spread_pips == 0.8
+
+
+def test_spread_pips_mapping(tmp_path) -> None:
+    cfg = _write_and_load(tmp_path, _base_config(spread_pips={"EUR_USD": 1.2, "default": 0.8}))
+    assert cfg.spread_pips == {"EUR_USD": 1.2, "default": 0.8}
+
+
+def test_spread_pips_mapping_bad_instrument_key(tmp_path) -> None:
+    with pytest.raises(ConfigError, match=r"spread_pips\.eurusd: invalid instrument name"):
+        _write_and_load(tmp_path, _base_config(spread_pips={"eurusd": 1.0}))
+
+
+def test_spread_pips_negative_is_rejected(tmp_path) -> None:
+    with pytest.raises(ConfigError, match=r"spread_pips: must be a finite number >= 0.0"):
+        _write_and_load(tmp_path, _base_config(spread_pips=-1.0))
+
+
+def test_spread_pips_bool_is_rejected(tmp_path) -> None:
+    with pytest.raises(ConfigError, match=r"spread_pips: must be a number"):
+        _write_and_load(tmp_path, _base_config(spread_pips=True))
+
+
+def test_spread_pips_nan_is_rejected(tmp_path) -> None:
+    cfg = _base_config()
+    cfg["spread_pips"] = float("nan")
+    path = tmp_path / "cfg.json"
+    path.write_text(json.dumps(cfg))
+    with pytest.raises(ConfigError, match=r"spread_pips: must be a finite number"):
+        load_config(path)
+
+
+def test_spread_pips_inf_is_rejected(tmp_path) -> None:
+    cfg = _base_config()
+    cfg["spread_pips"] = float("inf")
+    path = tmp_path / "cfg.json"
+    path.write_text(json.dumps(cfg))
+    with pytest.raises(ConfigError, match=r"spread_pips: must be a finite number"):
+        load_config(path)
+
+
+def test_per_algorithm_spread_override(tmp_path) -> None:
+    cfg = _base_config()
+    cfg["algorithms"][0]["spread_pips"] = 1.0
+    cfg = _write_and_load(tmp_path, cfg)
+    assert cfg.algorithms[0].spread_pips == 1.0
+
+
+def test_per_algorithm_spread_negative_rejected(tmp_path) -> None:
+    cfg = _base_config()
+    cfg["algorithms"][0]["spread_pips"] = -0.5
+    with pytest.raises(ConfigError, match=r"algorithms\[0\]\.spread_pips: must be a finite"):
+        _write_and_load(tmp_path, cfg)
+
+
+# ---------------------------------------------------------------------------
+# data.source / data.seed
+# ---------------------------------------------------------------------------
+
+
+def test_data_source_synthetic_with_seed(tmp_path) -> None:
+    cfg = _write_and_load(tmp_path, _base_config(data={"source": "synthetic", "seed": 42}))
+    assert cfg.data == DataConfig(source="synthetic", seed=42)
+
+
+def test_data_source_unknown_rejected(tmp_path) -> None:
+    with pytest.raises(ConfigError, match=r"data\.source: unknown data source"):
+        _write_and_load(tmp_path, _base_config(data={"source": "live"}))
+
+
+def test_data_seed_bool_rejected(tmp_path) -> None:
+    with pytest.raises(ConfigError, match=r"data\.seed: must be an int"):
+        _write_and_load(tmp_path, _base_config(data={"source": "synthetic", "seed": True}))
+
+
+def test_data_seed_negative_rejected(tmp_path) -> None:
+    with pytest.raises(ConfigError, match=r"data\.seed: must be an int >= 0"):
+        _write_and_load(tmp_path, _base_config(data={"source": "synthetic", "seed": -1}))
+
+
+# ---------------------------------------------------------------------------
+# config_from_args: CLI flags form
+# ---------------------------------------------------------------------------
+
+
+def _ns(**kwargs) -> SimpleNamespace:
+    defaults = dict(
+        algo="sma_cross",
+        param=["fast=10", "slow=30"],
+        instrument=["EUR_USD", "USD_JPY"],
+        granularity=["H1", "M15"],
+        from_="2024-01-01",
+        to="2024-07-01",
+    )
+    defaults.update(kwargs)
+    return SimpleNamespace(**defaults)
+
+
+def test_flags_form_matches_file_form(tmp_path) -> None:
+    cfg_from_args = config_from_args(_ns())
+
+    file_cfg = _base_config(
+        algorithms=[{"name": "sma_cross", "params": {"fast": 10, "slow": 30}}],
+        instruments=["EUR_USD", "USD_JPY"],
+        granularities=["H1", "M15"],
+        ranges=[{"from": "2024-01-01", "to": "2024-07-01"}],
+    )
+    cfg_from_file = _write_and_load(tmp_path, file_cfg)
+
+    assert cfg_from_args == cfg_from_file
+
+
+def test_flags_form_requires_algo() -> None:
+    with pytest.raises(ConfigError, match="algo: required"):
+        config_from_args(_ns(algo=None))
+
+
+def test_flags_param_parsed_as_yaml_scalar() -> None:
+    cfg = config_from_args(_ns(param=["fast=10", "label=hello"]))
+    assert cfg.algorithms[0].params == {"fast": 10, "label": "hello"}
+
+
+def test_flags_param_without_equals_is_an_error() -> None:
+    with pytest.raises(ConfigError, match=r"--param 'fast': must be of the form key=value"):
+        config_from_args(_ns(param=["fast"]))
+
+
+def test_flags_synthetic_and_seed() -> None:
+    cfg = config_from_args(_ns(synthetic=True, seed=7))
+    assert cfg.data == DataConfig(source="synthetic", seed=7)
+
+
+def test_flags_default_source_is_oanda() -> None:
+    cfg = config_from_args(_ns())
+    assert cfg.data.source == "oanda"
+
+
+def test_flags_spread_override() -> None:
+    cfg = config_from_args(_ns(spread=0.8))
+    assert cfg.spread_pips == 0.8
+
+
+def test_flags_overrides_name_cache_out_algos_workers() -> None:
+    cfg = config_from_args(
+        _ns(
+            name="my-run",
+            cache_dir="/tmp/cache",
+            algos_dir="/tmp/algos",
+            out_dir="/tmp/out",
+            workers=2,
+        )
+    )
+    assert cfg.name == "my-run"
+    assert cfg.cache_dir == "/tmp/cache"
+    assert cfg.algos_dir == "/tmp/algos"
+    assert cfg.out_dir == "/tmp/out"
+    assert cfg.workers == 2
+
+
+def test_flags_bad_instrument_still_validated() -> None:
+    with pytest.raises(ConfigError, match=r"instruments\[0\]: invalid instrument name"):
+        config_from_args(_ns(instrument=["eurusd"]))
+
+
+def test_flags_from_after_to_still_validated() -> None:
+    with pytest.raises(ConfigError, match=r"ranges\[0\]: from must be before to"):
+        config_from_args(_ns(from_="2024-07-01", to="2024-01-01"))
+
+
+# ---------------------------------------------------------------------------
+# RunConfig is a plain, equality-comparable dataclass
+# ---------------------------------------------------------------------------
+
+
+def test_run_config_is_frozen() -> None:
+    cfg = config_from_args(_ns())
+    with pytest.raises(Exception):  # noqa: B017 - dataclasses.FrozenInstanceError
+        cfg.name = "changed"
+
+
+def test_run_config_equality_is_by_value(tmp_path) -> None:
+    cfg1 = config_from_args(_ns())
+    cfg2 = config_from_args(_ns())
+    assert cfg1 == cfg2
+    assert cfg1 is not cfg2
