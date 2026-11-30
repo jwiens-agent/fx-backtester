@@ -10,10 +10,15 @@ starting with `_` is skipped entirely (not even opened).
 A class counts as an algorithm when it is defined in that module
 (`cls.__module__` matches the module it was found in, so a class the
 module merely imports is excluded), its name does not start with `_`,
-and it has a callable `signals` or `on_candle` attribute (docs/PLAN.md
-§3.4 duck typing). The registry name is `cls.name` if set, otherwise
-the snake_case class name (same helper `fxbt.algorithm` uses for
-run-time default naming, so the two stay consistent).
+and it has a callable `signals` attribute, or a callable `on_candle`
+attribute that is not the inherited `fxbt.algorithm.Algorithm.on_candle`
+stub (the same runtime rule `compute_signals` uses via
+`_has_own_on_candle`, docs/PLAN.md §3.11/§3.4). A bare helper
+`class Base(Algorithm)` with no override of either is therefore not
+listed: it would raise `TypeError` from `compute_signals` if it were
+ever run. The registry name is `cls.name` if set, otherwise the
+snake_case class name (same helper `fxbt.algorithm` uses for run-time
+default naming, so the two stay consistent).
 
 Running a user's `*.py` file is intentional (docs/PLAN.md R12: user
 algorithms are untrusted code executed in the user's own process by
@@ -37,7 +42,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-from fxbt.algorithm import _to_snake_case
+from fxbt.algorithm import Algorithm, _to_snake_case
 
 #: D2 (docs/PLAN.md §3.11): a registry name must be a plain identifier.
 #: This both matches what a snake-cased class name can ever produce and
@@ -156,13 +161,22 @@ def _is_algo_class(obj: object, module_name: str) -> bool:
     `cls.__module__ == module_name` is what excludes a class the module
     merely imports (docs/PLAN.md §8 T13 acceptance: "Classes that are
     imported (not defined) in a user file are not listed.").
+
+    A class counts as an algorithm only under the same rule the runtime
+    uses (`fxbt.algorithm._has_own_on_candle`, via `compute_signals`): a
+    callable `signals`, or a callable `on_candle` that is NOT the
+    inherited `Algorithm.on_candle` stub. A bare `class Base(Algorithm)`
+    helper with no override of either is therefore not an algorithm --
+    it would raise `TypeError` from `compute_signals` if it were run.
     """
-    return (
-        isinstance(obj, type)
-        and obj.__module__ == module_name
-        and not obj.__name__.startswith("_")
-        and (callable(getattr(obj, "signals", None)) or callable(getattr(obj, "on_candle", None)))
-    )
+    if not (
+        isinstance(obj, type) and obj.__module__ == module_name and not obj.__name__.startswith("_")
+    ):
+        return False
+    if callable(getattr(obj, "signals", None)):
+        return True
+    on_candle = getattr(obj, "on_candle", None)
+    return callable(on_candle) and on_candle is not Algorithm.on_candle
 
 
 def _classes_in_module(module: object) -> list[type]:
@@ -249,7 +263,11 @@ def discover(algos_dir: str | Path | None = None) -> AlgoRegistry:
     missing `algos_dir` (or `None`) is fine: the result is built-ins
     only. A file that fails to import does not stop discovery; it is
     recorded in the returned registry's `.errors` and the other files
-    (and all built-ins) still get discovered.
+    (and all built-ins) still get discovered. This includes a file that
+    calls `sys.exit(...)` at import time (docs/PLAN.md §3.11 limits
+    `fxbt list-algos` to exit codes 0/1/2, so a user's own `SystemExit`
+    is caught here rather than propagating as a raw process exit);
+    `KeyboardInterrupt` is not caught and always propagates.
 
     Raises `DiscoveryError` for a duplicate algorithm name (including a
     user algorithm reusing a built-in's name) or an invalid name set
@@ -266,8 +284,23 @@ def discover(algos_dir: str | Path | None = None) -> AlgoRegistry:
                     continue
                 try:
                     module = _import_user_file(file_path)
+                except SystemExit as exc:
+                    # A user file that calls sys.exit() at import time must
+                    # not escape as a raw process exit -- docs/PLAN.md
+                    # §3.11 limits `fxbt list-algos` to exit codes 0/1/2,
+                    # so it is reported as a file error like any other
+                    # import failure (R4). KeyboardInterrupt is a
+                    # BaseException, not a SystemExit/Exception, so it
+                    # still propagates and is never swallowed here.
+                    registry.errors.append(
+                        DiscoveryFileError(
+                            str(file_path), f"called sys.exit({exc.code!r}) at import time"
+                        )
+                    )
+                    continue
                 except Exception as exc:  # noqa: BLE001 - user code, report, keep going
-                    registry.errors.append(DiscoveryFileError(str(file_path), str(exc)))
+                    message = str(exc) or type(exc).__name__
+                    registry.errors.append(DiscoveryFileError(str(file_path), message))
                     continue
                 _register_classes(registry, module, source=str(file_path))
 

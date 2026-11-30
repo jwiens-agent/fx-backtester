@@ -101,6 +101,177 @@ def test_on_candle_only_class_is_discovered(tmp_path) -> None:
     assert "per_candle" in registry
 
 
+# ---------------------------------------------------------------------------
+# R1 (architect decision, PR #13 correction round 1): discovery must use
+# the same "has on_candle" rule as the runtime (`compute_signals` via
+# `_has_own_on_candle`): an `on_candle` inherited unchanged from
+# `fxbt.Algorithm` counts as absent, not present.
+# ---------------------------------------------------------------------------
+
+
+def test_bare_algorithm_subclass_with_no_override_is_not_listed(tmp_path) -> None:
+    """(a) A bare helper `class Base(Algorithm)` with no own `signals`/
+    `on_candle` is not listed."""
+    _write(
+        tmp_path,
+        "helper_base.py",
+        "from fxbt.algorithm import Algorithm\n"
+        "class Base(Algorithm):\n"
+        '    """A shared helper base class, not an algorithm itself."""\n',
+    )
+    registry = discover(tmp_path / "algos")
+    assert set(registry) == {"sma_cross"}
+    assert "base" not in registry
+
+
+def test_two_files_each_with_a_helper_base_do_not_collide(tmp_path) -> None:
+    """(b) Two user files that each define such a `Base` give exit 0
+    (i.e. no DiscoveryError) with both real algorithms listed."""
+    _write(
+        tmp_path,
+        "one.py",
+        "from fxbt.algorithm import Algorithm\n"
+        "class Base(Algorithm):\n"
+        "    pass\n"
+        "class RealOne(Base):\n"
+        "    def signals(self, candles): pass\n",
+    )
+    _write(
+        tmp_path,
+        "two.py",
+        "from fxbt.algorithm import Algorithm\n"
+        "class Base(Algorithm):\n"
+        "    pass\n"
+        "class RealTwo(Base):\n"
+        "    def signals(self, candles): pass\n",
+    )
+    registry = discover(tmp_path / "algos")
+    assert set(registry) == {"sma_cross", "real_one", "real_two"}
+    assert "base" not in registry
+
+
+def test_subclass_inheriting_a_real_on_candle_from_user_base_is_listed(tmp_path) -> None:
+    """(c) A subclass that inherits a real `on_candle` from a user base
+    class IS listed."""
+    _write(
+        tmp_path,
+        "base_with_real_on_candle.py",
+        "from fxbt.algorithm import Algorithm\n"
+        "class BaseWithLogic(Algorithm):\n"
+        "    def on_candle(self, i, candles): return None\n"
+        "class ChildNoOverride(BaseWithLogic):\n"
+        "    pass\n",
+    )
+    registry = discover(tmp_path / "algos")
+    assert "child_no_override" in registry
+    # The base class itself has its own on_candle, so it is also listed.
+    assert "base_with_logic" in registry
+
+
+def test_duck_typed_class_with_only_on_candle_is_still_listed(tmp_path) -> None:
+    """(d) A duck-typed class (no `Algorithm` base) that has only
+    `on_candle` is still listed."""
+    _write(
+        tmp_path,
+        "duck_on_candle.py",
+        "class DuckOnCandle:\n    def on_candle(self, i, candles): return None\n",
+    )
+    registry = discover(tmp_path / "algos")
+    assert "duck_on_candle" in registry
+
+
+def test_every_discovered_class_is_runnable_via_compute_signals(tmp_path) -> None:
+    """(e) A parity check: every class that `discover()` returns from a
+    test `algos/` dir (built-ins included) can be passed to
+    `compute_signals(cls(), synthetic_candles(...))` without a
+    `TypeError` about a missing method."""
+    from fxbt.algorithm import compute_signals
+    from fxbt.signals import Signals
+    from fxbt.synthetic import synthetic_candles
+
+    _write(
+        tmp_path,
+        "helper_base.py",
+        "from fxbt.algorithm import Algorithm\n"
+        "class Base(Algorithm):\n"
+        "    pass\n"
+        "class Real(Base):\n"
+        "    def signals(self, candles):\n"
+        "        import numpy as np\n"
+        "        from fxbt.signals import Signals\n"
+        "        return Signals(\n"
+        "            np.zeros(len(candles), dtype=np.int8)\n"
+        "        )\n",
+    )
+    _write(
+        tmp_path,
+        "duck_on_candle.py",
+        "class DuckOnCandle:\n    def on_candle(self, i, candles): return None\n",
+    )
+    registry = discover(tmp_path / "algos")
+
+    candles = synthetic_candles(5, start="2024-01-01")
+    for info in registry.values():
+        try:
+            result = compute_signals(info.cls(), candles)
+        except TypeError as exc:
+            if "neither a callable signals()" in str(exc):
+                raise AssertionError(
+                    f"{info.name} ({info.cls!r}) was discovered but "
+                    "compute_signals() says it has neither signals() nor "
+                    "on_candle()"
+                ) from exc
+            raise
+        assert isinstance(result, Signals)
+
+
+# ---------------------------------------------------------------------------
+# R4 (architect decision, PR #13 correction round 1): a user file that
+# raises SystemExit or an exception with an empty str() at import time
+# must not break the §3.11 exit-code contract.
+# ---------------------------------------------------------------------------
+
+
+def test_user_file_calling_sys_exit_is_reported_not_propagated(tmp_path) -> None:
+    bad_path = _write(tmp_path, "exits.py", "import sys\nsys.exit(3)\n")
+    _write(tmp_path, "good.py", "class Good:\n    def signals(self, candles): pass\n")
+    registry = discover(tmp_path / "algos")
+    assert "good" in registry
+    assert "sma_cross" in registry
+    assert len(registry.errors) == 1
+    error = registry.errors[0]
+    assert error.path == str(bad_path)
+    assert "3" in error.message
+
+
+def test_user_file_calling_bare_sys_exit_is_reported(tmp_path) -> None:
+    bad_path = _write(tmp_path, "bare_exit.py", "import sys\nsys.exit()\n")
+    registry = discover(tmp_path / "algos")
+    assert "sma_cross" in registry
+    assert [e.path for e in registry.errors] == [str(bad_path)]
+
+
+def test_keyboard_interrupt_during_import_propagates(tmp_path) -> None:
+    _write(
+        tmp_path,
+        "interrupts.py",
+        "raise KeyboardInterrupt()\n",
+    )
+    with pytest.raises(KeyboardInterrupt):
+        discover(tmp_path / "algos")
+
+
+def test_exception_with_empty_str_is_reported_as_type_name(tmp_path) -> None:
+    bad_path = _write(
+        tmp_path,
+        "blank_error.py",
+        "raise RuntimeError()\n",
+    )
+    registry = discover(tmp_path / "algos")
+    assert [e.path for e in registry.errors] == [str(bad_path)]
+    assert registry.errors[0].message == "RuntimeError"
+
+
 def test_classes_imported_not_defined_in_a_user_file_are_not_listed(tmp_path) -> None:
     """A user file that merely imports a class (e.g. a built-in) must not
     register it a second time under that file's source path."""
