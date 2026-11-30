@@ -33,7 +33,10 @@ python3 -m venv .venv
 .venv/bin/pytest -q
 ```
 
-You should see `352 passed` and no errors. There's no visible CLI
+You should see `393 passed` and no errors (300 from T1/T2, 52 from T3's
+original implementation, 11 from the tester's verification round, and 30
+from correction round 1 — see `docs/tasks/t_5594edf4/OWNER_GUIDE.md` for
+what changed in round 1). There's no visible CLI
 behavior to click through yet (that's still `fxbt fetch`/`run` printing
 "not implemented yet", unchanged from T1/T2).
 

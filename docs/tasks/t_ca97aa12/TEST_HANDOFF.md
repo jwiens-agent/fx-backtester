@@ -15,9 +15,13 @@ python3 -m venv .venv
 
 Expected: `ruff check` and `ruff format --check` print nothing but
 "All checks passed!" / no reformat diff, and `pytest -q` prints
-**352 passed** (300 pre-existing from T1/T2 plus 52 new: 31 in
-`tests/test_signals.py`, 13 in `tests/test_algorithm.py`, 8 in
-`tests/test_testing.py`).
+**393 passed** as of the current head (300 pre-existing from T1/T2, 52
+from T3's original implementation round, 11 from the tester's
+verification round, and 30 added in correction round 1 — see
+`docs/tasks/t_5594edf4/TEST_HANDOFF.md` for round 1's additions). At the
+time this file was first written (before the tester's and round-1's
+commits), the count was 352; it is kept current here rather than frozen
+at that number.
 
 This task adds no new runtime dependency and makes no network call.
 Nothing here needs a real OANDA token; the whole suite is offline and
@@ -122,7 +126,10 @@ PLAN.md §3.4 / T3 acceptance-list item it proves.
 ```
 .venv/bin/pytest -q
 ```
-Expected: `352 passed` (no skips, no xfails, no warnings as errors).
+Expected: `393 passed` as of the current head (no skips, no xfails, no
+warnings as errors); see `docs/tasks/t_5594edf4/TEST_HANDOFF.md` for the
+30 tests correction round 1 added on top of the 363 this file originally
+described.
 
 ## Edge cases / failure paths already covered above
 
@@ -140,8 +147,9 @@ Expected: `352 passed` (no skips, no xfails, no warnings as errors).
 
 ## What to re-verify independently (don't just trust the numbers above)
 
-- Re-run `pytest -q` yourself and confirm **352 passed**, 0 failed, 0
-  errors, 0 skipped.
+- Re-run `pytest -q` yourself and confirm **393 passed**, 0 failed, 0
+  errors, 0 skipped (as of correction round 1; see
+  `docs/tasks/t_5594edf4/TEST_HANDOFF.md`).
 - Mutate `src/fxbt/testing.py`'s `_default_cuts` to drop the `n - 2`
   cut, or comment out the size comparison in `assert_no_lookahead`, and
   confirm `test_assert_no_lookahead_detects_size_lookahead` then fails

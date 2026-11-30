@@ -12,6 +12,7 @@ import numpy as np
 
 from fxbt.algorithm import _algo_name, compute_signals
 from fxbt.candles import Candles
+from fxbt.signals import Signals
 
 
 def _default_cuts(n: int) -> list[int]:
@@ -60,12 +61,21 @@ def assert_no_lookahead(algo: object, candles: Candles, cuts: object = None) -> 
                 f"full series gave {int(expected_action[idx])})"
             )
 
+        # Size is only meaningful (and only read by the engine) where the
+        # action is LONG or SHORT (docs/PLAN.md §3.4); elsewhere it may
+        # legitimately be NaN or differ between the prefix and full runs
+        # (e.g. during a warm-up with no entry yet). So compare size only
+        # at entry indices, using the full series' (already-confirmed-equal)
+        # action to decide which indices those are.
         expected_size = full.size[:cut]
-        if not np.array_equal(prefix_signals.size, expected_size):
-            bad = np.flatnonzero(prefix_signals.size != expected_size)
+        prefix_size = prefix_signals.size
+        entry_mask = np.isin(expected_action, (Signals.LONG, Signals.SHORT))
+        mismatch = entry_mask & (prefix_size != expected_size)
+        bad = np.flatnonzero(mismatch)
+        if bad.size:
             idx = int(bad[0])
             raise AssertionError(
                 f"{name}: lookahead detected in size at index {idx} for cut={cut} "
-                f"(prefix gave {prefix_signals.size[idx]!r}, "
+                f"(prefix gave {prefix_size[idx]!r}, "
                 f"full series gave {expected_size[idx]!r})"
             )
