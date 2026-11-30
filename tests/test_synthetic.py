@@ -155,12 +155,12 @@ def test_start_price_negative_raises() -> None:
 
 
 def test_start_price_nan_raises() -> None:
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="start_price"):
         synthetic_candles(n=5, start="2024-01-01", start_price=float("nan"))
 
 
 def test_n_as_bool_raises() -> None:
-    with pytest.raises(TypeError):
+    with pytest.raises(TypeError, match="n must be an int"):
         synthetic_candles(n=True, start="2024-01-01")
 
 
@@ -209,18 +209,34 @@ def test_spike_rate_is_higher_on_top_decile_range_candles_than_bottom_decile() -
     assert top_rate > bottom_rate
 
 
-def test_more_than_one_drift_regime_is_present() -> None:
-    c = synthetic_candles(n=5000, start="2024-01-01", granularity="M1", seed=9)
-    # Approximate each regime's drift by the mean log-return over its
-    # span; if there were only one regime, all per-regime means would be
-    # tightly clustered.
-    log_returns = np.diff(np.log(c.close), prepend=np.log(c.open[0]))
-    regime_len = 300
-    n_regimes = len(log_returns) // regime_len
-    regime_means = [
-        log_returns[i * regime_len : (i + 1) * regime_len].mean() for i in range(n_regimes)
-    ]
-    assert len(set(np.sign(regime_means))) > 1 or np.std(regime_means) > 0
+def _block_variance_ratio(c: Candles, block_len: int = 300) -> float:
+    """Variance-ratio statistic for the drift-regime test (MJ2).
+
+    Ratio of the variance of block-mean log-returns to the expected
+    variance of i.i.d. block means (mean within-block variance /
+    block_len). With piecewise-constant drift regimes present, block
+    means carry extra, regime-driven variance on top of the i.i.d.
+    noise, so the ratio is well above 1. With no regimes (pure i.i.d.
+    noise), the ratio is close to 1.
+    """
+    log_returns = np.log(c.close) - np.log(c.open)
+    n_blocks = len(log_returns) // block_len
+    blocks = log_returns[: n_blocks * block_len].reshape(n_blocks, block_len)
+    block_means = blocks.mean(axis=1)
+    within_block_var = blocks.var(axis=1).mean()
+    return block_means.var() / (within_block_var / block_len)
+
+
+@pytest.mark.parametrize("seed", [0, 1, 2, 3, 4])
+def test_drift_regime_variance_ratio_exceeds_one_point_five(seed: int) -> None:
+    # MJ2: the vacuous "more than one regime" test above can never fail
+    # (per-candle noise alone makes np.std(regime_means) > 0). This
+    # variance-ratio statistic is sensitive to whether regimes are
+    # actually present: >1.5 with regimes (observed 1.86-2.10 for seeds
+    # 0-4), ~1.0 if the drift_sd = 0.0 mutant removes them (observed
+    # 0.96-1.06).
+    c = synthetic_candles(n=300_000, start="2024-01-01", granularity="M1", seed=seed)
+    assert _block_variance_ratio(c) > 1.5
 
 
 def test_every_wick_is_non_negative() -> None:
@@ -237,3 +253,44 @@ def test_unaligned_end_rounds_up_to_cover_the_full_range() -> None:
     c = synthetic_candles(start="2024-01-01T00:00:00", end="2024-01-01T00:10:30", granularity="M1")
     assert len(c) == 11
     assert c.time[-1] == np.datetime64("2024-01-01T00:10:00", "s")
+
+
+# ---------------------------------------------------------------------------
+# m4 (correction round 2): pin the wick scale against a constant-scale
+# mutant. Wicks are scaled by the granularity's per-candle sigma, so
+# slower granularities get proportionally larger wicks; a constant scale
+# would make the H1/M1 ratio close to 1 instead.
+# ---------------------------------------------------------------------------
+
+
+def _median_wick(c: Candles) -> float:
+    body_hi = np.maximum(c.open, c.close)
+    body_lo = np.minimum(c.open, c.close)
+    return float(np.median(np.concatenate([c.high - body_hi, body_lo - c.low])))
+
+
+def test_median_wick_scales_with_granularity_like_sqrt_of_step_ratio() -> None:
+    m1 = synthetic_candles(n=5000, start="2024-01-01", granularity="M1", seed=0)
+    h1 = synthetic_candles(n=5000, start="2024-01-01", granularity="H1", seed=0)
+    ratio = _median_wick(h1) / _median_wick(m1)
+    # H1 is 60x the M1 step, so a sigma-scaled wick gives a ratio near
+    # sqrt(60) ~= 7.75 (observed ~7.5). A fixed wick-scale constant
+    # mutant gives a ratio near 1, well outside this band.
+    assert 6.0 < ratio < 9.0
+
+
+# ---------------------------------------------------------------------------
+# m7 (correction round 2): accept numpy numeric scalars for start_price
+# (numbers.Real, excluding bool) and n (operator.index), not just plain
+# Python int/float.
+# ---------------------------------------------------------------------------
+
+
+def test_start_price_accepts_numpy_float64() -> None:
+    c = synthetic_candles(n=5, start="2024-01-01", start_price=np.float64(1.1), seed=0)
+    assert c.open[0] == pytest.approx(1.1)
+
+
+def test_n_accepts_numpy_int64() -> None:
+    c = synthetic_candles(n=np.int64(100), start="2024-01-01", seed=0)
+    assert len(c) == 100

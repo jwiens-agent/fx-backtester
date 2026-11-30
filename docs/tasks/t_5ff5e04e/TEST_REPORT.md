@@ -2,8 +2,9 @@
 
 > **Correction round 1 addendum (card t_83a8c946).** This report
 > describes the original PR state. It is **superseded** on the coverage
-> and "nothing unclear" claims below by the architect review
-> (`https://github.com/jwiens-agent/fx-backtester/pull/4#issuecomment-7274398243`)
+> and "nothing unclear" claims below by the architect decision
+> (`https://github.com/jwiens-agent/fx-backtester/pull/4#issuecomment-7274485665`,
+> with the reviewer's report at comment 7274398243)
 > and the fixes in correction round 1: M1-M4 and m1-m8 were real gaps
 > (volume/NaT/newline validation holes, unpinned OHLC-invariant tests,
 > unpinned synthetic Build items, the ownership/equality design notes,

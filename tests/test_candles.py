@@ -404,3 +404,113 @@ def test_equality_and_hash_do_not_raise_and_use_identity() -> None:
     assert (c1 == c2) is False  # identity, not value equality
     assert hash(c1) == hash(c1)
     assert isinstance(hash(c1), int)
+
+
+# ---------------------------------------------------------------------------
+# MJ1 (correction round 2): __getitem__ must reject a non-positive step,
+# since reversing or collapsing time breaks the strictly-increasing
+# invariant. A positive step (including None) must still work and stay a
+# read-only view.
+# ---------------------------------------------------------------------------
+
+
+def test_getitem_negative_step_raises() -> None:
+    c = _make_candles()
+    with pytest.raises(ValueError):
+        c[::-1]
+
+
+def test_getitem_negative_step_with_bounds_raises() -> None:
+    c = _make_candles(**_make_arrays(n=5))
+    with pytest.raises(ValueError):
+        c[3:0:-1]
+
+
+def test_getitem_zero_step_raises() -> None:
+    c = _make_candles()
+    with pytest.raises(ValueError):
+        c[::0]
+
+
+def test_getitem_step_two_still_returns_a_valid_readonly_increasing_view() -> None:
+    c = _make_candles(**_make_arrays(n=10))
+    sliced = c[::2]
+    assert isinstance(sliced, Candles)
+    assert np.shares_memory(sliced.open, c.open)
+    assert sliced.open.flags.writeable is False
+    assert np.all(np.diff(sliced.time.astype("int64")) > 0)
+
+
+def test_getitem_explicit_bounds_with_step_two_still_a_view() -> None:
+    c = _make_candles(**_make_arrays(n=10))
+    sliced = c[2:8]
+    assert isinstance(sliced, Candles)
+    assert len(sliced) == 6
+    assert np.shares_memory(sliced.open, c.open)
+    assert sliced.open.flags.writeable is False
+    assert np.all(np.diff(sliced.time.astype("int64")) > 0)
+
+
+# ---------------------------------------------------------------------------
+# m1 (correction round 2): float volume must be range-checked against
+# int64 *before* the cast, so the result never depends on the
+# platform-specific overflow behaviour of astype(int64).
+# ---------------------------------------------------------------------------
+
+
+def test_float_volume_at_int64_boundary_raises_on_every_platform() -> None:
+    arrays = _make_arrays()
+    volume = arrays["volume"].astype(np.float64)
+    volume[2] = 2.0**63
+    arrays["volume"] = volume
+    with pytest.raises(ValueError, match=r"volume.*\b2\b"):
+        Candles(instrument="EUR_USD", granularity="M1", **arrays)
+
+
+def test_fractional_float_volume_raises_naming_index() -> None:
+    arrays = _make_arrays()
+    volume = np.array([1.0, 1.7, 3.0, 1.0, 1.0])
+    arrays["volume"] = volume
+    with pytest.raises(ValueError, match=r"volume.*\b1\b"):
+        Candles(instrument="EUR_USD", granularity="M1", **arrays)
+
+
+def test_nonfinite_volume_raises_naming_index() -> None:
+    arrays = _make_arrays()
+    volume = np.array([1.0, 2.0, float("inf"), 1.0, 1.0])
+    arrays["volume"] = volume
+    with pytest.raises(ValueError, match=r"volume.*\b2\b"):
+        Candles(instrument="EUR_USD", granularity="M1", **arrays)
+
+
+# ---------------------------------------------------------------------------
+# m2 (correction round 2): isnat must be checked after conversion on
+# every path (including an integer epoch), and the strictly-increasing
+# check must compare datetime64 values directly rather than via an int64
+# diff that can overflow.
+# ---------------------------------------------------------------------------
+
+
+def test_integer_epoch_int64_min_in_last_slot_raises_nat() -> None:
+    arrays = _make_arrays()
+    epoch = arrays["time"].astype("int64")
+    epoch[-1] = np.iinfo(np.int64).min
+    arrays["time"] = epoch
+    with pytest.raises(ValueError, match=rf"time.*NaT.*\b{len(epoch) - 1}\b"):
+        Candles(instrument="EUR_USD", granularity="M1", **arrays)
+
+
+def test_extreme_datetime64_values_that_decrease_are_rejected() -> None:
+    # Absurdly large-magnitude datetime64[s] values that would wrap
+    # around and look increasing under an int64 diff.
+    arrays = _make_arrays(n=3)
+    time = np.array(
+        [
+            np.datetime64(6_900_000_000_000_000_000, "s"),
+            np.datetime64(-6_900_000_000_000_000_000, "s"),
+            np.datetime64(-6_800_000_000_000_000_000, "s"),
+        ]
+    )
+    arrays["time"] = time
+    with pytest.raises(ValueError, match="time"):
+        Candles(instrument="EUR_USD", granularity="M1", **arrays)

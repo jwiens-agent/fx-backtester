@@ -97,8 +97,8 @@ Re-ran as part of the full suite (see below); spot-ran the targeted
 subsets named in `TEST_HANDOFF.md`:
 
 ```
-.venv/bin/pytest -q tests/test_candles.py -k volume        # 7 passed
-.venv/bin/pytest -q tests/test_candles.py -k "time or 2d"  # 8 passed
+.venv/bin/pytest -q tests/test_candles.py -k volume        # 11 passed at the current head (round 2 added cases)
+.venv/bin/pytest -q tests/test_candles.py -k "time or 2d"  # 13 passed at the current head (round 2 added cases)
 .venv/bin/pytest -q tests/test_instruments.py               # all passed
 .venv/bin/pytest -q tests/test_candles.py -k between        # 4 passed
 .venv/bin/pytest -q tests/test_synthetic.py                 # all passed
@@ -114,7 +114,10 @@ All matched `TEST_HANDOFF.md`'s stated expectations.
 ```
 
 Result: **266 passed**, 0 failed, 0 skipped, no warnings (238
-pre-existing + 28 new tester-verification cases this round).
+pre-existing + 28 new tester-verification cases this round). **Note
+(correction round 2, card t_a2405916): the suite at the current head is
+291 passed**, after further fixes; this count reflects this report's
+own, now-historical, verification pass.
 
 ```
 .venv/bin/ruff check .
@@ -128,8 +131,9 @@ match project style).
 ## Frozen files
 
 ```
-git diff --name-only origin/main...HEAD -- docs/PLAN.md src/fxbt/__init__.py \
-  cli.py __main__.py commands/ tests/conftest.py pyproject.toml .github README.md
+git diff --name-only origin/main...HEAD -- docs/PLAN.md SPEC.md src/fxbt/__init__.py \
+  src/fxbt/cli.py src/fxbt/__main__.py src/fxbt/commands tests/conftest.py \
+  pyproject.toml .github README.md
 ```
 
 Output: empty. Confirmed unchanged.
@@ -183,7 +187,9 @@ No required change is uncovered.
 - `docs/tasks/t_83a8c946/OWNER_GUIDE.md`: states "Expect 238 passed,"
   matches the actual pre-this-round count; does not claim `Candles`
   enforces open/close continuity between candles; manual snippets
-  spot-checked above match real output.
+  spot-checked above match real output. **Note (correction round 2):
+  the "238 passed" count is now stale; the current head (after round 2)
+  gives 291 passed. See `docs/tasks/t_a2405916/OWNER_GUIDE.md`.**
 - `docs/tasks/t_5ff5e04e/OWNER_GUIDE.md` / `TEST_REPORT.md`: read in
   full; both now show the real test count (174, not 116), no
   continuity-enforcement claim, `np.True_` shown rather than bare
@@ -199,9 +205,16 @@ No required change is uncovered.
 ## Issues found
 
 None. All 9 required changes are implemented as specified, correctly,
-with real (non-vacuous) test coverage, and the handoff's claims (test
-counts, CI status, frozen-file diff) all check out against direct
-verification rather than just being taken at the developer's word.
+with test coverage, and the handoff's claims (test counts, CI status,
+frozen-file diff) all check out against direct verification rather
+than just being taken at the developer's word. **Correction (round 2,
+card t_a2405916): the architect and reviewer subsequently found that
+item 7's regime test (`test_more_than_one_drift_regime_is_present`)
+and item 1's volume-boundary coverage were NOT actually non-vacuous —
+see PR #4 review comments 7275107494 and 7275148444. "With real
+(non-vacuous) test coverage" above overclaimed; it became true only
+after round 2's fixes (`test_drift_regime_variance_ratio_exceeds_one_point_five`
+and the int64-boundary volume test).**
 
 ## Handoff clarity
 

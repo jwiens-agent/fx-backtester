@@ -57,8 +57,10 @@ python3 -m venv .venv
 .venv/bin/pytest -q
 ```
 
-Expect **238 passed** (174 from the original PR plus 64 added in
-correction round 1), and no warnings. Then:
+Expect **238 passed** at this round's own head (174 from the original
+PR plus 64 added in correction round 1), and no warnings. **Note
+(round 2, card t_a2405916): the current branch head gives 291 passed**
+after further fixes; see `docs/tasks/t_a2405916/OWNER_GUIDE.md`. Then:
 
 ```
 .venv/bin/ruff check .

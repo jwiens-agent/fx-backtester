@@ -8,6 +8,14 @@ from pathlib import Path
 
 _INSTRUMENT_RE = re.compile(r"^[A-Z0-9]{2,10}_[A-Z0-9]{2,10}$")
 
+# Plausible OANDA pipLocation range: -4 (e.g. EUR_USD) through -2 (JPY
+# pairs) are the common cases, but allow some headroom either side
+# rather than hard-coding the exact two values. Outside this range the
+# derived pip size would be implausible (far too large or, via float
+# underflow, zero), so treat it like any other malformed entry.
+_PIP_LOCATION_MIN = -10
+_PIP_LOCATION_MAX = 0
+
 
 def validate_instrument_name(instrument: str) -> None:
     """Raise ValueError unless `instrument` matches the §3.3 name form.
@@ -53,9 +61,11 @@ def _oanda_pip_size(instruments_path: Path, instrument: str) -> float | None:
     """
     try:
         data = json.loads(instruments_path.read_text(encoding="utf-8"))
-    except (ValueError, OSError):
+    except (ValueError, OSError, RecursionError):
         # ValueError covers json.JSONDecodeError and UnicodeDecodeError
-        # (both subclass ValueError).
+        # (both subclass ValueError). RecursionError is what the stdlib
+        # json decoder raises on a pathologically deep structure (e.g.
+        # a file of a hundred thousand "[").
         return None
 
     if not isinstance(data, dict):
@@ -72,11 +82,16 @@ def _oanda_pip_size(instruments_path: Path, instrument: str) -> float | None:
     # must be rejected; float must be rejected too.
     if type(pip_location) is not int:
         return None
+    if not (_PIP_LOCATION_MIN <= pip_location <= _PIP_LOCATION_MAX):
+        return None
 
     try:
-        return pip_size_from_location(pip_location)
+        size = pip_size_from_location(pip_location)
     except OverflowError:
         return None
+    if not (0 < size < float("inf")):
+        return None
+    return size
 
 
 def resolve_pip_size(instrument: str, cache_dir: str | Path | None = None) -> tuple[float, str]:

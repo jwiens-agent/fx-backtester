@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import numbers
+import operator
 from datetime import date, datetime
 
 import numpy as np
@@ -55,8 +57,16 @@ def synthetic_candles(
     if (n is None) == (end is None):
         raise ValueError("exactly one of n or end must be given")
 
-    if n is not None and (isinstance(n, bool) or not isinstance(n, int)):
-        raise TypeError(f"n must be an int, got {type(n).__name__}")
+    if n is not None:
+        # Accept anything that behaves like an int, including numpy
+        # integer scalars (np.int64 is not a subclass of int), but
+        # reject bool explicitly since bool satisfies operator.index.
+        if isinstance(n, bool):
+            raise TypeError(f"n must be an int, got {type(n).__name__}")
+        try:
+            n = operator.index(n)
+        except TypeError:
+            raise TypeError(f"n must be an int, got {type(n).__name__}") from None
 
     step_s = granularity_seconds(granularity)
     start_epoch = int(parse_utc(start).astype("int64"))
@@ -72,7 +82,11 @@ def synthetic_candles(
     if start_price is None:
         start_price = _default_start_price(instrument)
     else:
-        if isinstance(start_price, bool) or not isinstance(start_price, int | float):
+        # numbers.Real accepts int, float and numpy numeric scalars
+        # (np.float64, np.float32, np.int64, ...) but not bool (bool is
+        # registered under numbers.Integral/Real too, so it is excluded
+        # explicitly).
+        if isinstance(start_price, bool) or not isinstance(start_price, numbers.Real):
             raise ValueError("start_price must be a finite number greater than 0")
         start_price = float(start_price)
         if not np.isfinite(start_price) or start_price <= 0:

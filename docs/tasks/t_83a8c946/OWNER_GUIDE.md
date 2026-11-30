@@ -92,7 +92,10 @@ python3 -m venv .venv
 .venv/bin/pytest -q
 ```
 
-Expect **238 passed**, 0 failed, 0 skipped, no warnings. Then:
+Expect **238 passed** at this round's own head, 0 failed, 0 skipped, no
+warnings (**note (round 2, card t_a2405916): the current branch head
+now gives 291 passed** — this guide describes correction round 1's own
+verification). Then:
 
 ```
 .venv/bin/ruff check .
@@ -159,7 +162,9 @@ Both should report clean.
    some seeds produced ratios well outside `0.001`-`190` over the same
    span.
 
-6. **Full suite and lint, as above.** Expect **238 passed**, clean ruff.
+6. **Full suite and lint, as above.** Expect **238 passed** at this
+   round's head (**291 at the current head after round 2** — see
+   `docs/tasks/t_a2405916/OWNER_GUIDE.md`), clean ruff.
 
 ## Files worth reading, in order
 

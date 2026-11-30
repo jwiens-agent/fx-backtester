@@ -104,7 +104,9 @@ All commands below run from the repo root with `.venv/bin/...`.
 | `test_bool_volume_raises` | `[True, False, True, True, True]` | `ValueError` naming `volume` |
 | `test_integral_float_volume_is_accepted` | `[1.0, 2.0, 3.0, 4.0, 5.0]` | constructs; `c.volume.dtype == int64`, values `[1,2,3,4,5]` |
 
-Run: `.venv/bin/pytest -q tests/test_candles.py -k volume`
+Run: `.venv/bin/pytest -q tests/test_candles.py -k volume`  (**11 passed**
+at the current head, after correction round 2 added the int64-boundary
+and index-asserting cases)
 
 ### 2. Time validation (M2, m3) — `tests/test_candles.py`
 
@@ -119,7 +121,9 @@ Run: `.venv/bin/pytest -q tests/test_candles.py -k volume`
 | `test_2d_time_column_raises_naming_the_column` | `time` reshaped to `(5,1)` | `ValueError` naming `time` |
 | `test_2d_price_column_raises_naming_the_column` | `close` reshaped to `(5,1)` | `ValueError` naming `close` |
 
-Run: `.venv/bin/pytest -q tests/test_candles.py -k "time or 2d"`
+Run: `.venv/bin/pytest -q tests/test_candles.py -k "time or 2d"`  (**13
+passed** at the current head, after correction round 2 added the
+`INT64_MIN`-epoch and overflow-wrap cases)
 
 ### 3. Instrument names (M3, m1) — `tests/test_instruments.py`
 
@@ -167,7 +171,7 @@ Run: `.venv/bin/pytest -q tests/test_candles.py -k "writeable or mutat or shares
 | `test_existing_determinism_ohlc_and_speed_guarantees_still_hold` | same-seed determinism, OHLC-on-5000-candles, and the <1s/1M budget all still pass after the rescale |
 | `test_some_volume_is_at_least_3x_the_median_volume` | `volume.max() >= 3 * median(volume)` over 20,000 candles |
 | `test_spike_rate_is_higher_on_top_decile_range_candles_than_bottom_decile` | over 50,000 candles, the rate of `volume > 2*median` is higher in the top range decile than the bottom |
-| `test_more_than_one_drift_regime_is_present` | per-regime mean log-return is not all one sign/value |
+| `test_more_than_one_drift_regime_is_present` | per-regime mean log-return is not all one sign/value. **Superseded in correction round 2**: this assertion is vacuous (always true); replaced by `test_drift_regime_variance_ratio_exceeds_one_point_five` (variance-ratio > 1.5 for seeds 0-4), see `docs/tasks/t_a2405916/`. |
 | `test_every_wick_is_non_negative` | `high - max(open,close) >= 0` and `min(open,close) - low >= 0` everywhere |
 | `test_unaligned_end_rounds_up_to_cover_the_full_range` | `00:00:00` → `00:10:30` at M1 gives **11** candles, last at `00:10:00` |
 
@@ -212,15 +216,21 @@ candle's time is strictly before `end`.
 .venv/bin/pytest -q
 ```
 
-Expected: **238 passed**, 0 failed, 0 skipped (174 pre-existing + 64 added
-this round). No warnings.
+Expected: **291 passed** at the current head (feat/t2-core-data after
+correction round 2), 0 failed, 0 skipped. No warnings.
+
+```
+.venv/bin/pytest -q -m "not perf"
+```
+
+Expected: **285 passed, 6 deselected**.
 
 ```
 .venv/bin/ruff check .
 .venv/bin/ruff format --check .
 ```
 
-Expected: both clean ("All checks passed!" / "23 files already formatted").
+Expected: both clean ("All checks passed!" / "24 files already formatted").
 
 ## CI
 

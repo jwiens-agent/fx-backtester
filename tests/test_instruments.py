@@ -113,6 +113,22 @@ def test_resolve_pip_size_validates_name_on_the_oanda_path(tmp_path) -> None:
         resolve_pip_size("EUR_USD\n", cache_dir=tmp_path)
 
 
+def test_resolve_pip_size_rejects_invalid_name_present_as_a_json_key(tmp_path) -> None:
+    # The invalid name itself is the JSON key (and matches what we ask
+    # resolve_pip_size for), so if the top-level `validate_instrument_name`
+    # call were deleted, the lookup would *succeed* silently instead of
+    # raising. This is what actually kills that mutant; the test above
+    # (where the bad name is never a key) cannot, because the lookup
+    # misses regardless and `fallback_pip_size` raises anyway.
+    oanda_dir = tmp_path / "oanda"
+    oanda_dir.mkdir()
+    (oanda_dir / "instruments.json").write_text(
+        json.dumps({"instruments": {"eur/usd": {"pipLocation": -4}}})
+    )
+    with pytest.raises(ValueError):
+        resolve_pip_size("eur/usd", cache_dir=tmp_path)
+
+
 # ---------------------------------------------------------------------------
 # m1 (correction round 1): malformed instruments.json must fall back, never
 # raise a raw AttributeError/TypeError/OverflowError/UnicodeDecodeError.
@@ -156,6 +172,49 @@ def test_resolve_pip_size_falls_back_on_malformed_shapes(tmp_path, payload) -> N
     oanda_dir = tmp_path / "oanda"
     oanda_dir.mkdir()
     (oanda_dir / "instruments.json").write_text(json.dumps(payload))
+
+    size, source = resolve_pip_size("EUR_USD", cache_dir=tmp_path)
+    assert size == pytest.approx(0.0001)
+    assert source == "fallback"
+
+
+# ---------------------------------------------------------------------------
+# m3 (correction round 2): pipLocation must be plausibility-bounded to
+# [-10, 0], the derived size must be 0 < size < inf, and a RecursionError
+# from a pathologically deep JSON structure must fall back, not raise.
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("pip_location", [-400, -11, 1, 5])
+def test_resolve_pip_size_falls_back_on_implausible_pip_location(tmp_path, pip_location) -> None:
+    oanda_dir = tmp_path / "oanda"
+    oanda_dir.mkdir()
+    (oanda_dir / "instruments.json").write_text(
+        json.dumps({"instruments": {"EUR_USD": {"pipLocation": pip_location}}})
+    )
+
+    size, source = resolve_pip_size("EUR_USD", cache_dir=tmp_path)
+    assert size == pytest.approx(0.0001)
+    assert source == "fallback"
+
+
+@pytest.mark.parametrize("pip_location", [-10, 0])
+def test_resolve_pip_size_accepts_boundary_pip_locations(tmp_path, pip_location) -> None:
+    oanda_dir = tmp_path / "oanda"
+    oanda_dir.mkdir()
+    (oanda_dir / "instruments.json").write_text(
+        json.dumps({"instruments": {"EUR_USD": {"pipLocation": pip_location}}})
+    )
+
+    size, source = resolve_pip_size("EUR_USD", cache_dir=tmp_path)
+    assert source == "oanda"
+    assert size == pytest.approx(10.0**pip_location)
+
+
+def test_resolve_pip_size_falls_back_on_deeply_nested_json_without_raising(tmp_path) -> None:
+    oanda_dir = tmp_path / "oanda"
+    oanda_dir.mkdir()
+    (oanda_dir / "instruments.json").write_text("[" * 100_000)
 
     size, source = resolve_pip_size("EUR_USD", cache_dir=tmp_path)
     assert size == pytest.approx(0.0001)
