@@ -66,9 +66,13 @@ Expected: it exits with a non-zero code and prints one line to stderr mentioning
    proof the cache persists across separate runs of the script, not just within one run.
 3. **Run it without a token** (above). Expect a clear one-line error and a non-zero exit, no
    traceback.
-4. **Try a bad instrument**: `python scripts/smoke_test.py --instrument NOT_REAL`. Expect a
-   clear error naming the instrument, exit code `2`, and no `token:` line at all (the script
-   checks the instrument name before it ever looks at your token).
+4. **Try a bad instrument**: `python scripts/smoke_test.py --instrument EURUSD` (note: no
+   underscore — the instrument format check only rejects strings that don't match
+   `BASE_QUOTE`; a syntactically valid but nonexistent pair like `NOT_REAL` passes this check
+   and only fails later, at OANDA, with a 401/error). Expect a clear error naming the
+   instrument (`invalid instrument name 'EURUSD'; expected the form 'BASE_QUOTE', e.g.
+   'EUR_USD'`), exit code `2`, and no `token:` line at all (the script checks the instrument
+   name before it ever looks at your token).
 5. **Try pointing at the live host** (do **not** use your live token — this is just testing the
    refusal):
    `OANDA_API_URL=https://api-fxtrade.oanda.com python scripts/smoke_test.py`. Expect it to
