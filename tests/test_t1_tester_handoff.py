@@ -37,7 +37,11 @@ def test_module_version_matches_dunder() -> None:
 
 
 def test_stub_commands_write_only_to_stderr_with_empty_stdout() -> None:
-    for subcommand in ("fetch", "run", "list-algos"):
+    # "fetch" is implemented as of T12, so it no longer prints the stub
+    # message; it still exits 2 (bare invocation is a usage error) with
+    # nothing on stdout, which is the behavior this test actually checks.
+    still_stubbed = ("run", "list-algos")
+    for subcommand in ("fetch", *still_stubbed):
         result = subprocess.run(
             [sys.executable, "-m", "fxbt", subcommand],
             capture_output=True,
@@ -46,7 +50,8 @@ def test_stub_commands_write_only_to_stderr_with_empty_stdout() -> None:
         )
         assert result.returncode == 2, subcommand
         assert result.stdout == "", f"{subcommand} must not write to stdout"
-        assert "not implemented yet" in result.stderr, subcommand
+        if subcommand in still_stubbed:
+            assert "not implemented yet" in result.stderr, subcommand
 
 
 def test_no_subcommand_prints_usage_and_exits_2() -> None:
@@ -106,4 +111,3 @@ def test_console_script_entry_point_matches_module_invocation() -> None:
     fetch_result = subprocess.run([fxbt_bin, "fetch"], capture_output=True, text=True, check=False)
     assert fetch_result.returncode == 2
     assert fetch_result.stdout == ""
-    assert "not implemented yet" in fetch_result.stderr

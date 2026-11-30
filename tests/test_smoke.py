@@ -23,7 +23,9 @@ def test_cli_version_flag() -> None:
     assert result.stdout.strip() == "0.1.0"
 
 
-def test_cli_fetch_not_implemented() -> None:
+def test_cli_fetch_without_args_is_a_usage_error() -> None:
+    """`fetch` is implemented as of T12; bare invocation is a usage error
+    (exit 2), not the old "not implemented yet" stub message."""
     result = subprocess.run(
         [sys.executable, "-m", "fxbt", "fetch"],
         capture_output=True,
@@ -31,7 +33,7 @@ def test_cli_fetch_not_implemented() -> None:
         check=False,
     )
     assert result.returncode == 2
-    assert "not implemented yet" in result.stderr
+    assert result.stdout == ""
 
 
 def test_cli_run_not_implemented() -> None:
