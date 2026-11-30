@@ -124,11 +124,34 @@ def test_lazy_name_resolves_to_its_source_module_attribute(
     assert getattr(fxbt, name) is sentinel
 
 
-def test_indicators_resolves_to_the_module_object(monkeypatch: pytest.MonkeyPatch) -> None:
-    fake_indicators_module = types.SimpleNamespace(some_indicator=object())
-    monkeypatch.setitem(sys.modules, "fxbt.indicators", fake_indicators_module)
+def test_indicators_resolves_to_the_module_object() -> None:
+    """fxbt.indicators is the real module now that T6 has written it.
 
-    assert fxbt.indicators is fake_indicators_module
+    Before T6, src/fxbt/indicators.py did not exist, so the only way to
+    observe fxbt.indicators was through fxbt.__getattr__ picking up a
+    fake entry injected into sys.modules. Now that the real submodule
+    exists, Python's own import machinery binds "indicators" onto the
+    fxbt package as soon as anything imports it (exactly like any other
+    package submodule), which happens before __getattr__ is ever
+    consulted and sys.modules monkeypatching has no further effect on
+    it. So this now checks the real module and its public names
+    directly instead of re-running the (now meaningless) fake-module
+    substitution.
+    """
+    import fxbt.indicators as real_indicators
+
+    assert fxbt.indicators is real_indicators
+    for name in (
+        "sma",
+        "rolling_mean_prev",
+        "rsi",
+        "atr",
+        "rolling_max_prev",
+        "rolling_min_prev",
+        "cross_above",
+        "cross_below",
+    ):
+        assert hasattr(fxbt.indicators, name), f"fxbt.indicators.{name} is missing"
 
 
 def test_unknown_name_raises_attribute_error() -> None:
