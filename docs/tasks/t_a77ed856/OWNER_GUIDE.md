@@ -135,3 +135,5 @@ more than 6 decimals** (round 1 had 3,107 of 3,108); the last `equity.csv`
   for `lint`, `test (3.11)`, `test (3.13)`, `ci`, all expected `success`.
 - PR: https://github.com/jwiens-agent/fx-backtester/pull/15 (unchanged, no
   new PR opened for this correction round).
+
+Kanban card: t_a77ed856 (correction round 1 of T9, card t_642c148d)
