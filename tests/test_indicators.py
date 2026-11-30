@@ -255,6 +255,63 @@ def test_rsi_no_movement_gives_fifty() -> None:
     assert got[2] == pytest.approx(50.0, abs=1e-9)
 
 
+# ---------------------------------------------------------------------------
+# R1/R2: rsi must propagate NaN input, never fabricate a number from it.
+# ---------------------------------------------------------------------------
+
+
+def test_rsi_propagates_nan_through_chained_sma() -> None:
+    # sma(x, 3) is NaN for its first 2 entries; feeding that into rsi must
+    # not treat those leading NaN deltas as "no movement" (gain=loss=0).
+    x = np.array([1.0, 2.0, 1.0, 4.0, 3.0, 6.0, 5.0, 8.0])
+    chained = ind.rsi(ind.sma(x, 3), 2)
+    assert np.isnan(chained).all()
+
+
+def test_rsi_all_nan_input_is_all_nan() -> None:
+    got = ind.rsi(np.full(6, np.nan), 2)
+    assert np.isnan(got).all()
+
+
+def test_rsi_nan_in_middle_is_nan_from_there_onward_and_unchanged_before(
+    rng: np.random.Generator,
+) -> None:
+    close = 100 + np.cumsum(rng.normal(0, 0.5, 40))
+    k = 20
+    poisoned = close.copy()
+    poisoned[k] = np.nan
+    got_clean = ind.rsi(close, 2)
+    got_poisoned = ind.rsi(poisoned, 2)
+    # close[k] = NaN first poisons delta[k-1] = close[k]-close[k-1], which
+    # out[k] depends on directly; everything strictly before out[k] only
+    # depends on earlier, clean deltas and must stay bit-identical.
+    _assert_nan_equal(got_poisoned[:k], got_clean[:k].tolist())
+    assert np.isnan(got_poisoned[k:]).all()
+    # And it must actually have been finite before, or this would pass
+    # vacuously.
+    assert not np.isnan(got_clean[k:]).any()
+
+
+def test_rsi_nan_beyond_chunk_boundary_propagates(rng: np.random.Generator) -> None:
+    """A NaN close placed past `_WILDER_CHUNK` (256) must still propagate.
+
+    Pins R1 across a Wilder-smoothing chunk boundary: before the fix, a
+    NaN delta was silently zero-filled by `np.where(delta > 0, delta,
+    0.0)`, so the carry crossing into the next chunk stayed finite and
+    every index from here on came out as a fabricated, plausible-looking
+    RSI value instead of NaN. This test fails on that code.
+    """
+    close = 100 + np.cumsum(rng.normal(0, 0.5, 400))
+    k = 300  # well past _WILDER_CHUNK = 256
+    poisoned = close.copy()
+    poisoned[k] = np.nan
+    got_clean = ind.rsi(close, 2)
+    got_poisoned = ind.rsi(poisoned, 2)
+    _assert_nan_equal(got_poisoned[:k], got_clean[:k].tolist())
+    assert np.isnan(got_poisoned[k:]).all()
+    assert not np.isnan(got_clean[k:]).any()
+
+
 def test_atr_hand_computed() -> None:
     # tr = [2, 3, 2, 3]; seed (n=2) avg=2.5 at index 1;
     # i=2: avg=(2.5*1+2)/2=2.25; i=3: avg=(2.25*1+3)/2=2.625.
@@ -286,6 +343,32 @@ def test_cross_functions_ignore_nan_neighbors() -> None:
     # NaN-poisoned previous value -> also not a crossing.
     assert ind.cross_above(a, b).tolist() == [False, False, False]
     assert ind.cross_below(a, b).tolist() == [False, False, False]
+
+
+# ---------------------------------------------------------------------------
+# F1: pin the cross_* tie boundaries (kills mutants M04-M07).
+# ---------------------------------------------------------------------------
+
+
+def test_cross_above_tie_at_i_minus_1_counts_as_from_le() -> None:
+    # a[0] == b[0] satisfies "<=" at i-1; a[1] > b[1] at i -> a crossing.
+    assert ind.cross_above([1.0, 2.0], [1.0, 1.0]).tolist() == [False, True]
+
+
+def test_cross_above_tie_at_i_is_not_a_crossing() -> None:
+    # a[1] == b[1] is not strictly ">" -> not a crossing, even though
+    # a[0] <= b[0] held at i-1.
+    assert ind.cross_above([1.0, 2.0], [2.0, 2.0]).tolist() == [False, False]
+
+
+def test_cross_below_tie_at_i_minus_1_counts_as_from_ge() -> None:
+    # a[0] == b[0] satisfies ">=" at i-1; a[1] < b[1] at i -> a crossing.
+    assert ind.cross_below([2.0, 1.0], [2.0, 2.0]).tolist() == [False, True]
+
+
+def test_cross_below_tie_at_i_is_not_a_crossing() -> None:
+    # a[1] == b[1] is not strictly "<" -> not a crossing.
+    assert ind.cross_below([2.0, 1.0], [1.0, 1.0]).tolist() == [False, False]
 
 
 # ---------------------------------------------------------------------------
@@ -417,23 +500,64 @@ def test_cross_functions_have_no_lookahead(rng: np.random.Generator) -> None:
 
 
 def test_sma_rejects_zero_window() -> None:
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match=r"n must be >= 1"):
         ind.sma([1.0, 2.0], 0)
 
 
 def test_sma_rejects_negative_window() -> None:
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match=r"n must be >= 1"):
         ind.sma([1.0, 2.0], -3)
 
 
 def test_sma_rejects_non_integer_window() -> None:
-    with pytest.raises(TypeError):
+    with pytest.raises(TypeError, match=r"n must be an int"):
         ind.sma([1.0, 2.0], 2.5)
 
 
 def test_sma_rejects_boolean_window() -> None:
-    with pytest.raises(TypeError):
+    with pytest.raises(TypeError, match=r"n must be an int"):
         ind.sma([1.0, 2.0], True)
+
+
+# ---------------------------------------------------------------------------
+# F3: parametrize window validation (with match=) over every window-taking
+# function, not just sma. With the window check weakened to `n < 0`, sma(x,
+# 0) still raises a numpy ValueError (passing vacuously without match=), and
+# rsi/atr/\*_prev with n=0 raise ZeroDivisionError/other errors untested.
+# ---------------------------------------------------------------------------
+
+_WINDOW_VALIDATING_CALLS = [
+    ("sma", lambda n: ind.sma([1.0, 2.0], n)),
+    ("rolling_mean_prev", lambda n: ind.rolling_mean_prev([1.0, 2.0], n)),
+    ("rolling_max_prev", lambda n: ind.rolling_max_prev([1.0, 2.0], n)),
+    ("rolling_min_prev", lambda n: ind.rolling_min_prev([1.0, 2.0], n)),
+    ("rsi", lambda n: ind.rsi([1.0, 2.0, 3.0], n)),
+    ("atr", lambda n: ind.atr([1.0, 2.0], [1.0, 2.0], [1.0, 2.0], n)),
+]
+
+
+@pytest.mark.parametrize("name,call", _WINDOW_VALIDATING_CALLS)
+def test_window_validation_rejects_zero(name: str, call) -> None:
+    with pytest.raises(ValueError, match=r"n must be >= 1"):
+        call(0)
+
+
+@pytest.mark.parametrize("name,call", _WINDOW_VALIDATING_CALLS)
+def test_window_validation_rejects_negative(name: str, call) -> None:
+    with pytest.raises(ValueError, match=r"n must be >= 1"):
+        call(-3)
+
+
+@pytest.mark.parametrize("name,call", _WINDOW_VALIDATING_CALLS)
+def test_window_validation_rejects_non_integer(name: str, call) -> None:
+    with pytest.raises(TypeError, match=r"n must be an int"):
+        call(2.5)
+
+
+@pytest.mark.parametrize("name,call", _WINDOW_VALIDATING_CALLS)
+def test_window_validation_rejects_boolean(name: str, call) -> None:
+    with pytest.raises(TypeError, match=r"n must be an int"):
+        call(True)
 
 
 def test_sma_window_larger_than_length_gives_all_nan() -> None:
@@ -445,6 +569,42 @@ def test_sma_window_larger_than_length_gives_all_nan() -> None:
 def test_rolling_mean_prev_window_equal_to_length_gives_all_nan() -> None:
     out = ind.rolling_mean_prev([1.0, 2.0, 3.0], 3)
     assert np.isnan(out).all()
+
+
+# ---------------------------------------------------------------------------
+# F2: n == len(x) boundary cases.
+# ---------------------------------------------------------------------------
+
+
+def test_sma_n_equals_length_gives_exactly_one_value() -> None:
+    out = ind.sma([1.0, 2.0, 3.0], 3)
+    _assert_nan_equal(out, [float("nan"), float("nan"), 2.0])
+
+
+def test_rolling_max_prev_n_equals_length_gives_all_nan() -> None:
+    out = ind.rolling_max_prev([1.0, 2.0, 3.0], 3)
+    assert np.isnan(out).all()
+
+
+def test_rolling_min_prev_n_equals_length_gives_all_nan() -> None:
+    out = ind.rolling_min_prev([1.0, 2.0, 3.0], 3)
+    assert np.isnan(out).all()
+
+
+def test_rsi_length_equal_to_n_gives_all_nan() -> None:
+    # length == n is the smallest length still too short: rsi needs n+1
+    # closes (n deltas) for its first valid value.
+    out = ind.rsi([1.0, 2.0, 3.0], 3)
+    assert np.isnan(out).all()
+
+
+def test_atr_n_equals_length_gives_exactly_one_value() -> None:
+    high = [10.0, 12.0, 11.0]
+    low = [8.0, 9.0, 9.0]
+    close = [9.0, 11.0, 10.0]
+    out = ind.atr(high, low, close, 3)
+    assert np.isnan(out[:2]).all()
+    assert not np.isnan(out[2])
 
 
 def test_indicators_reject_2d_input() -> None:

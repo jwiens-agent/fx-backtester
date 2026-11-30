@@ -136,7 +136,8 @@ def test_indicators_resolves_to_the_module_object() -> None:
     consulted and sys.modules monkeypatching has no further effect on
     it. So this now checks the real module and its public names
     directly instead of re-running the (now meaningless) fake-module
-    substitution.
+    substitution. `test_indicators_getattr_branch_resolves_through_lazy_import`
+    below separately exercises the `__getattr__` branch itself.
     """
     import fxbt.indicators as real_indicators
 
@@ -152,6 +153,28 @@ def test_indicators_resolves_to_the_module_object() -> None:
         "cross_below",
     ):
         assert hasattr(fxbt.indicators, name), f"fxbt.indicators.{name} is missing"
+
+
+def test_indicators_getattr_branch_resolves_through_lazy_import(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Exercise the `fxbt.__getattr__` "indicators" branch itself (F4).
+
+    `test_indicators_resolves_to_the_module_object` above imports
+    `fxbt.indicators` first, which means Python's own import machinery
+    binds the attribute before `__getattr__` is ever consulted -- a
+    mutant that deletes the `if name == "indicators":` branch from the
+    frozen `fxbt/__init__.py` survives that test untouched. This test
+    removes the cached attribute and substitutes a fake module in
+    `sys.modules`, so the only way `fxbt.indicators` can resolve to the
+    fake is through `__getattr__`'s own "indicators" branch running
+    `importlib.import_module("fxbt.indicators")`.
+    """
+    monkeypatch.delattr(fxbt, "indicators", raising=False)
+    fake_module = types.SimpleNamespace(sma=object())
+    monkeypatch.setitem(sys.modules, "fxbt.indicators", fake_module)
+
+    assert fxbt.indicators is fake_module
 
 
 def test_unknown_name_raises_attribute_error() -> None:

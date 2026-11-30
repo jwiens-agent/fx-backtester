@@ -1,10 +1,38 @@
 """Indicators: shared vectorized technical indicators (docs/PLAN.md §8 T6).
 
-Every function here returns a `float64` array of the same length as its
-input, with `NaN` while the indicator has not warmed up yet. Nothing in
-this module looks ahead: the value at index `i` depends only on inputs at
-indices `<= i`, so an algorithm built on these functions keeps the
-no-lookahead guarantee the engine relies on (docs/PLAN.md §3.4).
+Every numeric function here (`sma`, `rolling_mean_prev`, `rsi`, `atr`,
+`rolling_max_prev`, `rolling_min_prev`) returns a `float64` array of the
+same length as its input, with `NaN` while the indicator has not warmed
+up yet. `cross_above` and `cross_below` return a `bool` array instead
+(see their own docstrings). Nothing in this module looks ahead: the
+value at index `i` depends only on inputs at indices `<= i`, so an
+algorithm built on these functions keeps the no-lookahead guarantee the
+engine relies on (docs/PLAN.md §3.4).
+
+NaN-input policy: this module never fabricates a number from undefined
+data. Feeding NaN into a function (not just the warm-up NaNs these
+functions themselves produce) is handled as follows:
+
+- `sma`, `rolling_mean_prev`, `rolling_max_prev`, `rolling_min_prev`:
+  `out[i]` is `NaN` while a `NaN` is anywhere inside `i`'s window, and
+  only there; the window sliding past the NaN clears it again.
+- `rsi`, `atr`: `NaN` is "sticky" through the Wilder recursion. From the
+  first input `NaN` onward (every index whose delta/true-range is NaN,
+  or whose seed window or recursive carry was poisoned by one), every
+  output is `NaN`. These two never revert to finite once they have seen
+  a `NaN`, because the recursive average has no way to "forget" it.
+- `cross_above`, `cross_below`: `False` wherever either series is `NaN`
+  (or non-finite) at `i` or `i-1` — an undefined comparison is never a
+  crossing.
+
+This conservative "propagate, never fabricate" policy is deliberate: a
+backtester must never turn missing data into a plausible-looking
+signal-grade number. It applies to every caller, not just the built-in
+examples: `fxbt.indicators` is a public module per docs/PLAN.md §3.9,
+and chaining one indicator's warm-up NaNs into another (e.g.
+`rsi(sma(x, 3), 2)`) is a foreseeable use. The built-in examples in
+T7/T16/T17 all feed finite `Candles` columns and never trigger this
+path in practice.
 
 `sma`, `rolling_mean_prev`, `rolling_max_prev` and `rolling_min_prev` are
 pure numpy (sliding windows, no Python loop). `rsi` and `atr` use
@@ -215,6 +243,12 @@ def rsi(close: object, n: int = 14) -> np.ndarray:
 
     When the average loss is 0, RSI is 100 (no losses) unless the
     average gain is also 0 (no movement at all), which is 50 (neutral).
+
+    NaN input is never fabricated into a number: a `NaN` delta (either
+    side of it is `NaN`) makes both `gain` and `loss` `NaN` at that
+    position, not 0, so it poisons the seed mean or the Wilder carry it
+    falls into, and every `rsi` output from that point onward is `NaN`
+    (module docstring, "NaN-input policy").
     """
     close = _as_float64_1d("close", close)
     n = _validate_window(n)
@@ -224,8 +258,11 @@ def rsi(close: object, n: int = 14) -> np.ndarray:
         return out
 
     delta = np.diff(close)
+    nan_delta = np.isnan(delta)
     gain = np.where(delta > 0, delta, 0.0)
     loss = np.where(delta < 0, -delta, 0.0)
+    gain = np.where(nan_delta, np.nan, gain)
+    loss = np.where(nan_delta, np.nan, loss)
 
     avg_gain_seed = float(gain[:n].mean())
     avg_loss_seed = float(loss[:n].mean())
