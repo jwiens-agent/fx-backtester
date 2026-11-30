@@ -21,10 +21,12 @@ python3 -m venv .venv
 
 Matches `docs/tasks/t_f2d8c747/TEST_HANDOFF.md` exactly.
 
-Frozen-files check:
+Frozen-files check (corrected pathspecs and merge-base diff — see finding #10, PR #9 review
+comment 7277851847; the original command used bare `cli.py`/`__main__.py`, which do not exist at
+the repo root, and a direct `origin/main` diff rather than the merge-base `...HEAD` form):
 ```
-git diff origin/main -- src/fxbt/__init__.py cli.py __main__.py src/fxbt/commands \
-  tests/conftest.py pyproject.toml README.md docs/PLAN.md
+git diff origin/main...HEAD -- src/fxbt/__init__.py src/fxbt/cli.py src/fxbt/__main__.py \
+  src/fxbt/commands tests/conftest.py pyproject.toml README.md docs/PLAN.md
 ```
 → empty output. No frozen file touched.
 
@@ -106,15 +108,20 @@ No acceptance criterion from PLAN.md §8 T5 is uncovered.
 
 ## CI
 
-Exact head SHA: `fada3b5d32022bb2c1654497d75c8df4f9488839` (unchanged by this review — only test
-files and docs were added on top, see commit below).
+Exact head SHA at this review (round 1, tester): `fada3b5d32022bb2c1654497d75c8df4f9488839`
+(the developer's commit only — this review's own commit landed after, see below). This SHA is
+**not** PR #9's final head: the architect's round-1 correction (D1/D2, card `t_ac278231`) and
+further rounds added commits after this review. For CI on the final head, see
+`docs/tasks/t_ac278231/OWNER_GUIDE.md`, which records the head SHA and CI run checked at the end
+of that round.
 
 ```
 gh api "repos/jwiens-agent/fx-backtester/actions/runs?head_sha=fada3b5d32022bb2c1654497d75c8df4f9488839"
 gh api "repos/jwiens-agent/fx-backtester/actions/runs/46413160273/jobs"
 ```
 
-Result: `lint`, `test (3.11)`, `test (3.13)`, `ci` — all `conclusion: success`.
+Result (at that SHA, not the final head): `lint`, `test (3.11)`, `test (3.13)`, `ci` — all
+`conclusion: success`.
 
 `gh pr checks 9` itself returned a GraphQL permission error ("Resource not accessible by personal
 access token") on this token rather than a real check result; the `gh api` runs/jobs query above

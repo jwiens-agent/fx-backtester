@@ -21,8 +21,9 @@ python3 -m venv .venv
 .venv/bin/pytest -q
 ```
 
-Expected: **612 passed**, 0 failed. `.venv/bin/ruff check .` and `.venv/bin/ruff format --check .`
-should both report clean.
+Expected: **630 passed**, 0 failed (ran at HEAD after the D1/D2 correction round, card
+`t_ac278231`; see `docs/tasks/t_ac278231/OWNER_GUIDE.md` for that round's detail).
+`.venv/bin/ruff check .` and `.venv/bin/ruff format --check .` should both report clean.
 
 ## Step-by-step manual checks
 
@@ -69,15 +70,17 @@ These use the Python REPL so you can see the actual numbers, not just a test's p
    rather than raising or printing `nan`/`inf`.
 
 3. **Check the equity curve shape.** Call `equity_curve(result)` on the result from step 1 and
-   confirm: the first `time` entry is `0` (epoch seconds) with `cum_pips == 0.0`, there are 5 more
-   points (one per trade exit) whose `cum_pips` values are `20.0, 10.0, 15.0, 0.0, 0.0` in order
-   (the running cumulative sum), and the array has a final point. Run
-   `len(equity_curve(result)[0])` and expect `6` or `7` depending on whether the last trade's exit
-   candle is also the last candle (here it is not, since the series has trailing candles, so expect
-   7: 1 start + 5 exits + 1 final carry-forward).
+   confirm: the first `time` entry is `numpy.datetime64('1970-01-01T00:00:00')` (epoch 0) with
+   `cum_pips == 0.0`, there are 5 more points (one per trade exit) whose `cum_pips` values are
+   `20.0, 10.0, 15.0, 0.0, 0.0` in order (the running cumulative sum), and the array has a final
+   point. Run `len(equity_curve(result)[0])` and expect `6` or `7` depending on whether the last
+   trade's exit candle is also the last candle (here it is not, since the series has trailing
+   candles, so expect 7: 1 start + 5 exits + 1 final carry-forward point). When the last exit *is*
+   at `time[n-1]`, the carry-forward point is correctly omitted (D2, owner decision on PR #9); see
+   `docs/tasks/t_ac278231/OWNER_GUIDE.md`.
 
 4. **Run the full suite once more and read the count.** `.venv/bin/pytest -q` should print
-   `612 passed` with nothing failed or skipped.
+   `630 passed` with nothing failed or skipped.
 
 ## Files worth reading, in order
 
@@ -102,10 +105,12 @@ These use the Python REPL so you can see the actual numbers, not just a test's p
 - `compute_stats` and `equity_curve` are not yet wired into any CLI command or report writer — that
   is T9 (`report/run_report.py`) and later. This task only adds the library functions and their
   unit tests.
-- The "all losses" edge case (mirror of "all wins") is not separately asserted as its own test; the
-  code path is symmetric (`avg_win is None`, `profit_factor` still computes since there are losses)
-  and is implicitly exercised by the zero-wins arm of the hand-computed-sequence test, but there is
-  no test named specifically for "every trade loses".
+- The "all losses" edge case (mirror of "all wins") was not separately asserted as its own test at
+  the time this guide was first written; the tester's round-1 verification pass (card
+  `t_f2d8c747`, `tests/test_t5_tester_verification.py::test_all_losses_gives_null_avg_win_and_zero_profit_factor`)
+  added that coverage, and the D1 correction round (card `t_ac278231`) added further hardening
+  tests for the breakeven/profit_factor/drawdown/key-set/dtype gaps the reviewer found. This gap is
+  closed.
 - Performance was not specially profiled for this task; `compute_stats`/`equity_curve` are O(trades)
   vectorized numpy, consistent with the engine's own vectorization, but no large-N timing test was
   added here (that is T8's job, and T8 covers `compute_signals` + `backtest_signals` + `compute_stats`
