@@ -1,152 +1,174 @@
 # Test report — T20: README quickstart and final traceability
 
-Reviewer: tester. PR: https://github.com/jwiens-agent/fx-backtester/pull/22
-(draft). Branch: `feat/t20-readme`. Verified at developer head
-`4c2afa4a5f909e3da218f2c97d91e464508f6f9a` (this report's own commit adds
-only this file on top of that head).
+Reviewer: tester. PR: https://github.com/jwiens-agent/fx-backtester/pull/22.
+Branch: `feat/t20-readme`. Verified at **correction round 1** head
+`102a52a2eb948c04b1b933c70b6a1e5e25724a05` (card `t_d60b83f3`). This
+revision supersedes the round-1 report (which the architect correctly
+flagged as missing the required §6 table — this round adds it, per R3).
 
-Review lens: round 1 (0 prior `changes_requested` on this card) → **Artifact
-lens**. I read `README.md`, `tests/test_readme_quickstart.py`,
-`tests/test_public_api.py`, both demo configs, `TEST_HANDOFF.md` and
-`OWNER_GUIDE.md` cold before comparing against the handoff narrative, then
-independently executed every documented command myself (sandbox: Linux
-docker, Python 3.13.18, `/tmp` and `/dev/shm` both `noexec`, so the
-fresh-venv check was done under `/root`, same accommodation the handoff
-made for itself).
+Sandbox: Linux docker, Python 3.13.18 (the only Python available in this
+sandbox — no 3.11/3.12 interpreter is installed; the architect's R3
+instructions say to use the sandbox Python and state the version when
+3.11 is unavailable, which is the case here, same as every prior round
+on this repo).
 
 ## Commands run
 
 ```bash
-# dev venv, built fresh for this review (not reusing the developer's .venv)
-python3 -m venv .venv_test
-.venv_test/bin/pip install -e ".[dev]"
-.venv_test/bin/ruff check .
-.venv_test/bin/ruff format --check .
-.venv_test/bin/pytest -q
-.venv_test/bin/pytest tests/test_readme_quickstart.py tests/test_public_api.py -v
-.venv_test/bin/pytest tests/test_repo_hygiene.py -v
-.venv_test/bin/fxbt --help
-.venv_test/bin/fxbt fetch --help
-.venv_test/bin/fxbt run --help
-.venv_test/bin/fxbt list-algos --help
+# fresh venv in the worktree, per TEST_HANDOFF "Setup"
+cd fx-backtester   # repo root, feat/t20-readme @ 102a52a, this card's worktree
+python3 -m venv .venv
+.venv/bin/pip install -e ".[dev]"
+source .venv/bin/activate
 
-# fresh venv, no dev extras (separate from the repo's own .venv_test)
-python3 -m venv /root/fresh_check_t20b
-/root/fresh_check_t20b/bin/pip install -e <repo>
-/root/fresh_check_t20b/bin/pip list   # confirm no pytest/ruff
-mkdir /root/fresh_check_t20b_run && cp -r <repo>/examples .
-cd /root/fresh_check_t20b_run
-/root/fresh_check_t20b/bin/fxbt run examples/configs/synthetic_demo.yaml --out reports
-echo "EXIT: $?"
+# full suite + lint, per TEST_HANDOFF "Full suite"
+ruff check .
+ruff format --check .
+pytest -q
+pytest -q -m "not perf"
 
-# README §1 flags-form commands (the three individual example runs), in a
-# separate tmp dir
-fxbt run --algo sma_cross --param fast=10 --param slow=30 -i EUR_USD -g H1 \
-  --from 2024-01-01 --to 2024-03-01 --synthetic --out reports/sma_cross
-fxbt run --algo rsi_reversion -i EUR_USD -g H1 --from 2024-01-01 \
-  --to 2024-03-01 --synthetic --out reports/rsi_reversion
-fxbt run --algo donchian_atr -i EUR_USD -g H1 --from 2024-01-01 \
-  --to 2024-03-01 --synthetic --out reports/donchian_atr
+# the handoff's 6 numbered test cases
+pytest tests/test_readme_quickstart.py -v
+pytest tests/e2e/test_run_batch.py::test_synthetic_batch_gives_at_least_one_trade_per_run \
+       tests/e2e/test_run_batch.py::test_canary_token_never_appears_in_any_batch_file_workers_2 \
+       tests/oanda/test_fetcher.py::test_canary_token_never_appears_in_cache_files -v
+grep -n "source .venv/bin/activate" README.md
+grep -n "OANDA_ACCOUNT_ID\|current working directory\|layout varies by Python version" README.md
 
-git diff --stat origin/main...feat/t20-readme -- src docs/PLAN.md SPEC.md pyproject.toml .github
+# R2 manual check: bare fxbt without activation, in a clean shell env
+env -i PATH=/usr/bin:/bin fxbt --help
+
+# test case 1: README §1 then the marked quickstart, one directory, by hand
+mkdir /tmp/t20r1_walkthrough && cp -r examples /tmp/t20r1_walkthrough/
+cd /tmp/t20r1_walkthrough
+fxbt run --algo sma_cross --param fast=10 --param slow=30 -i EUR_USD -g H1 --from 2024-01-01 --to 2024-03-01 --synthetic --out reports/sma_cross
+fxbt run --algo rsi_reversion -i EUR_USD -g H1 --from 2024-01-01 --to 2024-03-01 --synthetic --out reports/rsi_reversion
+fxbt run --algo donchian_atr -i EUR_USD -g H1 --from 2024-01-01 --to 2024-03-01 --synthetic --out reports/donchian_atr
+fxbt run examples/configs/synthetic_demo.yaml --out reports/synthetic_demo
+echo "exit code: $?"
+
+# test case 2: mutant guard, by hand, in a scratch copy of the repo
+sed -i 's#--out reports/synthetic_demo#--out reports#' README.md
+pytest tests/test_readme_quickstart.py -k document_order -v
+
+# scope + CI
+git diff --stat origin/main...HEAD -- src docs/PLAN.md SPEC.md pyproject.toml .github scripts
 gh pr checks 22
 ```
 
-## Test cases and results
+## Test cases and results (from TEST_HANDOFF.md)
 
 | # | Case | Result |
 |---|---|---|
-| 1 | README's marked `<!-- readme:quickstart -->` command, run verbatim via `subprocess` (`tests/test_readme_quickstart.py::test_readme_quickstart_command_produces_12_runs_and_summary_exit_0`) — 12 run dirs, exit 0, 4 summary files | **PASS**. Also hand-reran outside pytest in a fresh tmp dir; output byte-identical (mod whitespace) to the README table. |
-| 2 | Same command's stdout table matches README's table line-for-line (`::test_readme_quickstart_output_matches_doc_summary_table`) | **PASS** |
-| 3 | Both demo configs load + plan to 12 runs each (`::test_demo_config_loads_and_plans_to_12_runs[synthetic_demo.yaml]` / `[oanda_demo.yaml]`) | **PASS** |
-| 4 | `synthetic_demo.yaml`/`oanda_demo.yaml` really have `data.source` `synthetic`/`oanda` | **PASS** (`::test_synthetic_demo_config_is_actually_synthetic`, `::test_oanda_demo_config_is_actually_oanda`) |
-| 5 | Mutant guard: missing `<!-- readme:quickstart -->` marker fails loudly, not silently (`::test_quickstart_mutant_a_missing_marker_fails_loudly`) | **PASS**. Confirmed by inspection the assertion message names the real failure mode ("could not find a fenced code block"), not a vacuous pass. |
-| 6 | Mutant guard: a genuinely failing `fxbt run` really returns nonzero, proving the suite's `returncode == 0` style is a real check (`::test_quickstart_mutant_b_a_failing_run_is_caught`) | **PASS** |
-| 7 | Quickstart block documents exit code 0 / contains the right config + `--out` (`::test_quickstart_block_documents_a_zero_exit_code`, `::test_quickstart_block_runs_the_demo_config`) | **PASS** |
-| 8 | All 17 PLAN §3.9 names resolve on `fxbt`, are present, not `None`, and are a class/callable (`tests/test_public_api.py`, 3 tests) | **PASS** |
-| 9 | `fxbt.indicators` is a real module with `sma`/`rsi`/`atr`/`cross_above`/`cross_below` (`::test_indicators_is_a_public_module`) | **PASS** |
-| 10 | Real round trip `synthetic_candles → compute_signals → backtest_signals → compute_stats/equity_curve → assert_no_lookahead` with no exception (`::test_candles_signals_backtest_engine_round_trip`) | **PASS** |
-| 11 | Identity checks: `pip_size`/`RunConfig`/`load_config`/`fetch`/`run_batch`/`load_candles` alias the real backing functions, not re-implementations (6 tests) | **PASS** |
-| 12 | Unknown name still raises `AttributeError` through the lazy mechanism (`::test_unknown_name_still_raises_attribute_error`) | **PASS** |
-| 13 | `fxbt.__dict__` restore fixture prevents this file's real-attribute caching from leaking into `tests/test_public_api_lazy.py`'s monkeypatch tests | **PASS** — confirmed by running the full suite (alphabetical order puts `test_public_api.py` before `test_public_api_lazy.py`) with zero failures in either file. |
-| 14 | Full suite | **PASS — `1401 passed`**, 0 failed/skipped/errored, matching the handoff's claimed count exactly. |
-| 15 | Lint | **PASS** — `ruff check .` → `All checks passed!`; `ruff format --check .` → `93 files already formatted`, no diffs. |
-| 16 | `tests/test_repo_hygiene.py` (whole tracked tree, including this task's new files, scanned for `.env` and token-shaped strings) | **PASS**, all 6 tests. |
-| 17 | Fresh venv, **no** dev extras: `pip install -e .` installs only `numpy`/`httpx`/`PyYAML`/`anyio`(transitive)/`fxbt` — no `pytest`, no `ruff` | **PASS** — confirmed via `pip list` in a venv I built myself at `/root/fresh_check_t20b`, independent of the developer's own fresh-venv check. |
-| 18 | Fresh-venv quickstart: `fxbt run examples/configs/synthetic_demo.yaml --out reports` from that fresh install | **PASS** — identical 12-row `ok` table, exit 0. |
-| 19 | README §1 individual example commands (`sma_cross`, `rsi_reversion`, `donchian_atr` via the flags form) match the README's captured output | **PASS** — reran all three myself in a separate tmp dir; output byte-identical to README.md lines 91-104. |
-| 20 | CLI reference `<details>` blocks match real `--help` output character-for-character | **PASS** — reran `fxbt --help`, `fxbt fetch --help`, `fxbt run --help`, `fxbt list-algos --help` myself and diffed by eye against README.md; identical, including the `--config` caveat text and all flag descriptions. Not separately automated (correctly documented as a by-hand check in TEST_HANDOFF.md item 7, since `--help` text is argparse-generated and already exercised indirectly by every CLI test). |
-| 21 | Scope: no file under `src/fxbt/`, `docs/PLAN.md`, `SPEC.md`, `pyproject.toml` or `.github/` was touched by the developer's commit | **PASS** — `git diff --stat origin/main...feat/t20-readme -- src docs/PLAN.md SPEC.md pyproject.toml .github` is empty. |
-| 22 | PR body accuracy | **PASS** — `gh pr view 22` confirms draft state, title, and a body ending `Kanban card: t_acd86691`; the traceability table in the PR body matches `docs/tasks/t_acd86691/OWNER_GUIDE.md` and correctly flags AC11 as owner-run/not verified anywhere in this repo. |
-
-## Acceptance-criteria coverage
-
-Mapping the card's stated T20 Build/Acceptance items (not the full SPEC
-AC1-11 table, which is the OWNER_GUIDE's job and is itself one of this
-card's deliverables — I independently re-verified its AC1/AC5/AC9/AC10 rows
-above):
-
-- README setup/token/safety notes/quickstart/CLI reference/report
-  layout/links — **covered**, verified by reading + re-running every
-  documented command (cases 17-20).
-- `examples/configs/synthetic_demo.yaml` / `oanda_demo.yaml`, 3×2×2 shape —
-  **covered** (cases 3, 4, and direct file inspection).
-- `tests/test_readme_quickstart.py` extracting and running the marked block
-  — **covered** (cases 1, 2, 5-7).
-- `tests/test_public_api.py`, all 17 names + `fxbt.indicators` — **covered**
-  (cases 8-13).
-- OWNER_GUIDE traceability table — **covered** (case 22; contents spot-
-  checked against SPEC.md's AC list, all 11 ACs + the owner-volume addition
-  present, AC11 correctly flagged as owner-run and never tested anywhere in
-  this repo — no overclaim found).
-- Fresh-venv check — **covered** (cases 17-18, run independently of the
-  developer's own check in a separate venv/directory).
-- "Only edit docs/tests" scope constraint — **covered** (case 21).
-
-No acceptance criterion in the card body was left uncovered.
+| 1 | README §1's three commands then the marked quickstart (`--out reports/synthetic_demo`), in one directory, in order | **PASS**. Automated: `tests/test_readme_quickstart.py::test_section1_then_quickstart_run_in_document_order` (12 passed with the rest of the file). Hand-reran in `/tmp/t20r1_walkthrough`: all four commands exit 0; the fourth prints `reports/synthetic_demo` then the 12-row table with pips `394.1, 41.4, -142.3, 402.4, -318.4, -41.4, -48.4, 214.5, 92.5, 107.7, -332.5, -95.0` byte-for-byte matching README.md, then `exit code: 0`. `ls reports/synthetic_demo` showed `batch.json`, `summary.csv`, `summary.json`, `summary.html`, `runs/` with exactly 12 subdirectories. |
+| 2 | Mutant guard: reverting the quickstart's `--out` to bare `reports` must make the doc-order test fail | **PASS**. Automated: `tests/test_readme_quickstart.py::test_quickstart_mutant_c_reverting_out_to_reports_collides_with_section1` (named `REVERT_QUICKSTART_OUT_TO_REPORTS` in its docstring) — passes, proving the mutant is caught. Hand-verified independently in a throwaway copy of the repo: `sed -i 's#--out reports/synthetic_demo#--out reports#' README.md`, then `pytest tests/test_readme_quickstart.py -k document_order -v` → `test_section1_then_quickstart_run_in_document_order` **FAILS** with `AssertionError: ... assert 2 == 0` and `'fxbt run: output directory reports already exists and is not empty (use --overwrite)\n'` in stderr — exactly the pre-R1 bug reproduced on demand. |
+| 3 | R2: README Setup activates the venv; a bare, unactivated `fxbt` fails | **PASS**. `grep -n "source .venv/bin/activate" README.md` finds it in both install blocks (lines 23, 32), plus the Windows form (`.venv\Scripts\activate`) and a sentence that every later `fxbt` command assumes activation (line 36). Hand-verified: `env -i PATH=/usr/bin:/bin fxbt --help` → `env: 'fxbt': No such file or directory`, rc 127 — the instruction is load-bearing, not cosmetic. |
+| 4 | m8: OWNER_GUIDE AC9/AC3 citations are correct | **PASS**. `docs/tasks/t_acd86691/OWNER_GUIDE.md`'s AC9 row now cites `tests/e2e/test_run_batch.py::test_synthetic_batch_gives_at_least_one_trade_per_run` (no longer `tests/examples/test_sma_cross.py`, which has no such test); the AC3 row cites both canary scans. All 3 named tests pass (`pytest ... -v` → `3 passed`). |
+| 5 | m2/m3: `.env`/`OANDA_ACCOUNT_ID` wording matches the code | **PASS**. README.md:59-60 says `.env` is read "in the directory you run `fxbt` from (normally the repo root; `.env` is read from the current working directory...)" — matches `load_dotenv(".env")` in `src/fxbt/oanda/secrets.py` (read, unchanged this round). README.md:65 says `OANDA_ACCOUNT_ID` is "optional; picks which account's instrument list is used for the pipLocation lookup -- the lookup works without it, using the first account on the token" — matches `_lookup_instrument_info`'s "first account on the token" fallback in `src/fxbt/oanda/fetcher.py` (read, unchanged this round). |
+| 6 | m1: `--help` Python-version note | **PASS**. README.md:180 states the captured `--help` layout is at the default terminal width and varies by Python version. |
 
 ## Full-suite result
 
 ```
-.venv_test/bin/pytest -q
-...
-1401 passed in 26.17s
+$ pytest -q
+1403 passed in 31.79s
+$ pytest -q -m "not perf"
+1396 passed, 7 deselected in 28.62s
 ```
 
-Matches the handoff's claimed `1401 passed` exactly, on the developer's
-head `4c2afa4a5f909e3da218f2c97d91e464508f6f9a`.
+Matches `TEST_HANDOFF.md`'s claimed counts exactly, on this card's exact
+head `102a52a2eb948c04b1b933c70b6a1e5e25724a05`.
+
+```
+$ ruff check .
+All checks passed!
+$ ruff format --check .
+93 files already formatted
+```
+
+## Scope
+
+```
+$ git diff --stat origin/main...HEAD -- src docs/PLAN.md SPEC.md pyproject.toml .github scripts
+(empty)
+```
+
+Only `README.md`, `docs/tasks/t_acd86691/{OWNER_GUIDE,TEST_HANDOFF,TEST_REPORT}.md`,
+`docs/tasks/t_d60b83f3/*`, the two demo configs and the two test files
+changed, same scope as T20 and its correction rounds.
 
 ## CI
 
-`gh pr checks 22` on exact head `4c2afa4a5f909e3da218f2c97d91e464508f6f9a`:
+`gh pr checks 22` on exact head `102a52a2eb948c04b1b933c70b6a1e5e25724a05`
+(run 46550860105):
 
 ```
 ci            pass   2s
-lint          pass   17s
-test (3.11)   pass   44s
-test (3.13)   pass   48s
+lint          pass   26s
+test (3.11)   pass   52s
+test (3.13)   pass   46s
 ```
 
 All four checks green on the exact commit under review.
 
+## Offline-only confirmation (R3)
+
+No real OANDA request was made anywhere in this round's verification.
+Every command exercised above uses `--synthetic` or `synthetic_demo.yaml`
+(`data.source: synthetic`). `oanda_demo.yaml` was read but not run
+against the real API (same as every prior round — AC11 stays owner-run,
+untested in this repo). No `.env` file or real token was created or used
+in this sandbox.
+
+## §6 traceability table (R3: SPEC AC1-11 plus the owner volume addition)
+
+Each row's evidence is either a `path::name` I ran myself this round, or
+a command I ran myself this round (see "Commands run" above for exact
+invocations). AC11 is owner-run and correctly unverified.
+
+| SPEC AC | Status | Evidence |
+|---|---|---|
+| 1 — `pip install -e .` on 3.11+, README setup/token/5-min quickstart works as written, in order, in one directory | **Verified** (R1+R2 fixed this round's blockers). Ran in `.venv` with `[dev]` extra: `pytest -q` → 1403 passed, `ruff check .`/`ruff format --check .` clean. README §1 + marked quickstart, in one directory, in order (test case 1 above): all 4 commands exit 0, output byte-identical to README. `env -i PATH=/usr/bin:/bin fxbt --help` → rc 127, confirming R2's activation instruction is necessary. No Python 3.11 interpreter is present in this sandbox (only 3.13.18); verified on 3.13 only, same limitation as every prior round on this repo. |
+| 2 — `fetch`: pagination, retry, cache reuse, mocked HTTP | **Verified offline only** | `tests/oanda/test_fetcher.py::test_pagination_over_12345_candles_gives_3_pages`, `::test_retries_happen_inside_pagination_on_a_503`, `::test_fetch_stores_candles_and_a_second_identical_fetch_makes_zero_requests`; `tests/oanda/test_client.py::test_429_honors_retry_after_then_succeeds` — all pass in the full-suite run above. |
+| 3 — live host rejected; token never in logs/output/files | **Verified** (offline canary) | `tests/oanda/test_client.py::test_live_hosts_are_refused_with_the_clear_message`; the canary scans `tests/e2e/test_run_batch.py::test_canary_token_never_appears_in_any_batch_file_workers_2` and `tests/oanda/test_fetcher.py::test_canary_token_never_appears_in_cache_files` (test case 4 above, ran individually, 3 passed). |
+| 4 — new algorithm in ≤~20 lines in `algos/`, plus a tutorial | **Verified** | `tests/test_tutorial.py::test_algo_block_is_at_most_20_non_blank_lines`, `::test_list_algos_finds_the_tutorial_algorithm`, `::test_run_executes_the_tutorial_config` — pass in the full-suite run. Not touched this round. |
+| 5 — `fxbt run` ≥2 instr × 2 gran × 1 algo → per-run reports + summary | **Verified** (synthetic, ran myself this round in `/tmp/t20r1_walkthrough`: 12 runs, `batch.json`/`summary.csv`/`summary.json`/`summary.html` all present). OANDA source **verified offline only** (mocked cache): `tests/e2e/test_run_batch.py::test_oanda_batch_writes_4_run_dirs_and_summary_files_csv_equals_json`. |
+| 6 — accounting on hand-computed cases | **Verified** | `tests/test_engine.py`, `tests/test_stats.py` — pass in the full-suite run. Not touched this round. |
+| 7 — offline HTML with cumulative pips + stats; CSV = JSON | **Verified** | `tests/report/test_run_report.py`; `tests/e2e/test_run_batch.py::test_summary_html_is_self_contained_and_links_every_report`. Spot-checked `reports/synthetic_demo/summary.html` from my own run: no `http(s)` links, self-contained. |
+| 8 — 1M synthetic candles < 5s, recorded | **Verified** (Docker sandbox, aarch64) | `tests/perf/test_benchmark.py` (excluded by `-m "not perf"`, included and passing in the plain `pytest -q` run above); `docs/BENCHMARK.md`. No native-macOS row (pre-existing gap, out of this card's scope). |
+| 9 — 3 examples E2E on synthetic data in CI, non-empty reports | **Verified** (citation corrected this round, m8) | `tests/e2e/test_run_batch.py::test_synthetic_batch_gives_at_least_one_trade_per_run` (sma_cross), `tests/examples/test_rsi_reversion.py`, `tests/examples/test_donchian_atr.py` — all pass. All 12 of my own quickstart runs had ≥1 trade and a non-empty `report.html`. |
+| 10 — CI runs tests + lint on every PR | **Verified** | `.github/workflows/ci.yml`; `gh pr checks 22` on exact head 102a52a: `lint`, `test (3.11)`, `test (3.13)`, `ci` all pass (see "CI" above). |
+| 11 — owner smoke-test script with a demo token (not in CI) | **Owner-run, not verified here.** | `scripts/smoke_test.py` has offline-only coverage in `tests/test_smoke_script.py` (mocked transport). Nothing in this round, or any prior round, has run against the real OANDA API. This remains the owner's responsibility. |
+| Owner addition: an example uses volume | **Verified** | `tests/examples/test_donchian_atr.py` (high/low-volume breakout tests, volume_factor knob) — pass in the full-suite run. Not touched this round. |
+
 ## Issues found
 
-None. No test needed to be added or corrected; the developer's own mutant
-guards (missing-marker, failing-run) are real checks, not vacuous ones, and
-I independently exercised every documented command rather than trusting
-the handoff's pasted output.
+None. All six handoff test cases pass; both mutant guards (R1's doc-order
+collision and the pre-existing missing-marker/failing-run guards) are
+real, reproducible checks, independently confirmed by hand outside
+pytest. No new test files were added this round — the developer's
+`tests/test_readme_quickstart.py` changes from correction round 1 already
+cover every item in TEST_HANDOFF.md with real, mutant-resistant
+assertions (verified by hand-reverting the fix and watching the test
+fail with the exact documented error, case 2 above); duplicating them in
+a second file would add no signal. This report (`TEST_REPORT.md`) is the
+only new/changed file added by this tester run, which is the R3
+deliverable this card asked for.
 
 ## Notes on the handoff
 
-The handoff (`TEST_HANDOFF.md`) was accurate and reproducible end to end,
-including correctly anticipating this sandbox's `/tmp` `noexec` mount and
-giving a working alternative. Nothing in it was unclear or wrong.
+`TEST_HANDOFF.md` was accurate and reproducible end to end. One thing
+worth flagging for round 2+ going forward (not a defect, just a
+limitation already disclosed by the handoff itself): this sandbox has no
+Python 3.11/3.12 interpreter, so AC1's "on Python 3.11+" is verified only
+on 3.13.18 here, consistent with every prior round's own disclosure of
+the same limitation.
 
 ## Verdict
 
-**Approve.** This report adds no test files (the developer's own
-`tests/test_readme_quickstart.py` and `tests/test_public_api.py` already
-cover every acceptance criterion with real, mutant-resistant assertions,
-and duplicating them would add no signal) — only this `TEST_REPORT.md`.
-Pushed on top of the developer's exact head; see CI re-confirmation in the
-PR after this push.
+**Approve.** Every required change (R1, R2) and fold-in (m1, m2, m3, m8)
+is implemented exactly as the architect specified and independently
+re-verified by running the commands myself, not by trusting the
+handoff's narrative. R3 (this table) is delivered in this file. Full
+suite 1403 passed, lint clean, scope clean, CI green on the exact head
+under review.
