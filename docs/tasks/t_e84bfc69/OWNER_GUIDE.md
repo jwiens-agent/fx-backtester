@@ -32,12 +32,26 @@ bound's guarantee ("never silently truncate") didn't actually hold for this
 case.
 
 A second, independent safety net was added: after every fetch, if candles
-came back, the fetcher checks that candle times only move forward and that
-the first candle isn't surprisingly late (more than 2x the granularity, or
-more than 10 days, whichever is larger) relative to what you asked for. This
-is a `WARNING` in the log only — it never fails the fetch — and a plain
-weekend/holiday gap (up to about a week) will never trigger it; only a
-genuinely unusual gap (>10 days) will.
+came back, the fetcher checks that the first candle isn't surprisingly late,
+and that no gap between any two consecutive stored candles is surprisingly
+wide (more than 2x the granularity, or more than 10 days, whichever is
+larger) relative to what you asked for. This is a `WARNING` in the log
+only — it never fails the fetch — and a plain weekend/holiday gap (up to
+about a week) will never trigger it, and neither will an ordinary monthly
+(`M`) candle-to-candle gap (28-31 days, comfortably under the `M`-specific
+threshold of 2x granularity = 62 days); only a genuinely unusual gap will.
+
+**Correction round 1 (this update):** two defects found in review are now
+fixed, and both have tests: (1) the gap-WARNING above originally used a
+fixed 10-day threshold for *every* granularity, so it logged a false
+WARNING on every single consecutive pair of monthly candles — now fixed to
+use the same `max(2 * granularity, 10 days)` threshold as the first-candle
+check; (2) a 200 response body without a `candles` list at all (e.g. `{}`,
+`{"candles": null}`, or an error body) was silently treated as "no more
+data" and the range was marked covered anyway — it now raises
+`PaginationError` instead, and stores nothing for that gap, the same as any
+other abnormal pagination termination. A genuine `{"candles": []}` is
+unaffected and still means "end of data" as before.
 
 ## Important: your existing cache may be wrong
 
@@ -88,7 +102,7 @@ git fetch origin
 git checkout fix/fetch-short-page
 python3 -m venv .venv && source .venv/bin/activate
 pip install -e ".[dev]"
-python -m pytest -q          # should print "1407 passed"
+python -m pytest -q          # should print "1415 passed"
 ruff check src tests          # should print "All checks passed!"
 ```
 
@@ -110,16 +124,43 @@ or verify live.
    `..._c_short_page_then_real_empty_page_is_the_only_way_to_finish`,
    `..._d_non_terminating_server_raises_and_caches_nothing`.
 
-2. **See the bug reproduce on the old code, for your own confidence.** Check
-   out `main`, apply this one-line change to
-   `src/fxbt/oanda/fetcher.py` (restores the old stop condition), and run the
-   new tests — (a) and (b) should fail:
+   Correction round 1 adds two more groups of regression tests, covering the
+   two defects described above:
+   ```bash
+   python -m pytest tests/oanda/test_fetcher.py -k "integrity_check" -v
+   python -m pytest tests/oanda/test_fetcher.py -k "malformed_second_page or empty_candles_list_still" -v
+   ```
+   Expect 3 passes for the first (monthly candles: 0 warnings; a 12-day H1
+   hole: exactly 1 warning; a plain weekend gap: 0 warnings) and 4 passes for
+   the second (3 malformed-body cases that must raise, plus the genuine
+   empty-list case that must not).
+
+2. **See the bug reproduce on the old code, for your own confidence.** Stay
+   on `fix/fetch-short-page` (do NOT switch to `main` -- the new tests only
+   exist on this branch). Apply this one-line change to
+   `src/fxbt/oanda/fetcher.py` (restores the old stop condition):
    ```python
-   # change this line back, right after `include_first = False`:
+   # find this line, right after `include_first = False`:
+   stop = False
+   # change it back to:
    stop = len(page_candles) < PAGE_SIZE
    ```
-   Then: `python -m pytest tests/oanda/test_fetcher.py -k "short_page_truncation_a or short_page_truncation_b" -v`
-   should show 2 failures. Switch back to `fix/fetch-short-page` afterwards.
+   Then run:
+   ```bash
+   python -m pytest tests/oanda/test_fetcher.py -k "short_page_truncation_a or short_page_truncation_b" -v
+   ```
+   Expect **2 failures**: `..._a_cursor_counted_page_still_returns_all_candles`
+   and `..._b_irregular_random_short_pages_cover_everything`. Then restore the
+   real fix:
+   ```bash
+   git checkout -- src/fxbt/oanda/fetcher.py
+   ```
+   (Checking out `main` first and running the same `-k` filter there selects
+   **0 tests**, because those test files don't exist on `main` -- that is not
+   a way to see the bug reproduce. If you'd rather look at `main`, bring the
+   new tests over first: `git checkout fix/fetch-short-page --
+   tests/oanda/test_fetcher.py`, then run the same `-k` filter against
+   `main`'s `fetcher.py`.)
 
 3. **Delete and re-fetch a real cache folder**, with a real token, for a
    long range on an instrument you care about, and confirm `fetch`'s printed

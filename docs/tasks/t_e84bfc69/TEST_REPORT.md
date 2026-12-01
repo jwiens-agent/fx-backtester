@@ -4,6 +4,23 @@ Reviewer: tester (independent review, round 1, Artifact lens -> full execution).
 PR: https://github.com/jwiens-agent/fx-backtester/pull/23 (draft)
 Head verified: `af86ce11c2b07c427690ba3ea4834b6fd8e682d7`
 
+> **Correction round 1 note (card t_b0e1682d, added by @developer):** the
+> architect's decision on this PR
+> (https://github.com/jwiens-agent/fx-backtester/pull/23#issuecomment-7298761887)
+> found that this report's "1407 passed" and the "followed literally and
+> found accurate" claim below (§ Handoff accuracy) do not hold: the mutant
+> check at "Mutant check (performed independently...)" below was run
+> directly on the fix branch, not by literally following
+> `OWNER_GUIDE.md`'s manual check 2 recipe as written (that recipe said to
+> check out `main` first, which selects 0 tests there, since the new test
+> file does not exist on `main`). `OWNER_GUIDE.md`'s manual check 2 has
+> since been rewritten to fix that. The "1407 passed" count below is stale
+> as of the head this report verified (`af86ce1`); after the round 1
+> corrections (R1, R2 below plus the fold-ins) the suite is **1415 passed**
+> at the new head. Everything else below is left as the tester originally
+> wrote it, for the audit trail; see TEST_HANDOFF.md and the new
+> `docs/tasks/t_b0e1682d/` docs for round 1's own test list and counts.
+
 ## Setup
 
 ```bash

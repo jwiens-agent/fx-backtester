@@ -175,44 +175,37 @@ def _check_candle_integrity(
 
     This never raises: every anomaly here is logged as a WARNING, and the
     fetch still returns normally (docs for this fix: "a warning, not an
-    error"). Two checks:
+    error"). `times` is always already sorted non-decreasing by the
+    caller (it is `np.argsort`'d right before this is called), so this
+    only checks:
 
-    1. Consecutive candle times must never decrease. Sorting already
-       guarantees this; re-checking here is cheap insurance against a
-       future change to the sort/dedup logic silently breaking it.
-    2. The first stored candle must not be later than
-       `start + max(2 * granularity, 10 days)`. The 10-day floor absorbs
+    1. The first stored candle, and the gap between any two consecutive
+       stored candles, must not exceed
+       `max(2 * granularity, 10 days)`. The 10-day floor absorbs
        ordinary forex weekend/holiday closures; the `2 * granularity`
-       term only matters for granularities already wider than 10 days
-       (e.g. "W"). The same 10-day threshold also applies to the gap
-       between any two consecutive stored candles.
+       term matters for granularities already wider than 10 days (e.g.
+       "W" or "M" -- a 31-day "M" candle is routinely ~28-31 days from
+       its neighbour, which must never warn).
     """
     if len(times) == 0:
         return
 
-    if np.any(np.diff(times) < 0):
-        logger.warning(
-            "fetch_candles: %s %s candle times are not sorted non-decreasing "
-            "after dedup/sort; this should be impossible and indicates a data "
-            "integrity bug",
-            instrument,
-            granularity,
-        )
+    start_threshold_s = max(2 * granularity_s, _MAX_NORMAL_GAP_S)
 
     diffs = np.diff(times)
-    for idx in np.where(diffs > _MAX_NORMAL_GAP_S)[0]:
+    for idx in np.where(diffs > start_threshold_s)[0]:
         logger.warning(
             "fetch_candles: %s %s has a %.1f-day gap between stored candles at "
-            "%s and %s (> 10 days is unusual for forex; a normal weekend/"
-            "holiday gap is well under that)",
+            "%s and %s (> %.1f day(s) is unusual for this granularity; a normal "
+            "weekend/holiday gap is well under that)",
             instrument,
             granularity,
             float(diffs[idx]) / 86400,
             np.datetime64(int(times[idx]), "s"),
             np.datetime64(int(times[idx + 1]), "s"),
+            float(start_threshold_s) / 86400,
         )
 
-    start_threshold_s = max(2 * granularity_s, _MAX_NORMAL_GAP_S)
     first_gap_s = int(times[0]) - start_s
     if first_gap_s > start_threshold_s:
         logger.warning(
@@ -289,7 +282,16 @@ def fetch_candles(
             **cache.ALIGNMENT,
         }
         body = client.get_json(f"/v3/instruments/{instrument}/candles", params=params)
-        page_candles = body.get("candles") or []
+        if not isinstance(body, dict):
+            raise PaginationError(
+                f"fetch_candles: {instrument} {granularity}: response has no " "'candles' list"
+            )
+        raw_candles = body.get("candles")
+        if not isinstance(raw_candles, list):
+            raise PaginationError(
+                f"fetch_candles: {instrument} {granularity}: response has no " "'candles' list"
+            )
+        page_candles = raw_candles
         if not page_candles:
             break
 
