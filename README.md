@@ -20,6 +20,7 @@ Requires Python 3.11+.
 ```bash
 python3 -m venv .venv
 .venv/bin/pip install -e .
+source .venv/bin/activate   # Windows: .venv\Scripts\activate
 ```
 
 That installs the `fxbt` console script and the runtime dependencies only
@@ -28,7 +29,13 @@ That installs the `fxbt` console script and the runtime dependencies only
 
 ```bash
 .venv/bin/pip install -e ".[dev]"
+source .venv/bin/activate   # Windows: .venv\Scripts\activate
 ```
+
+**Every `fxbt` command below assumes an activated venv** (the
+`source .venv/bin/activate` step above). If you would rather not activate
+it, prefix every command with `.venv/bin/` instead (`.venv/bin/fxbt run
+...`) — both are equivalent.
 
 ## Getting a demo token
 
@@ -49,12 +56,13 @@ live one. To use real OANDA data (`fetch`, or a run config with
    export OANDA_API_TOKEN=<your demo token>
    ```
 
-   or in a **git-ignored** `.env` file in the repo root (`.gitignore` already
-   excludes `.env`):
+   or in a **git-ignored** `.env` file in the directory you run `fxbt`
+   from (normally the repo root; `.env` is read from the current working
+   directory, and `.gitignore` already excludes it):
 
    ```
    OANDA_API_TOKEN=<your demo token>
-   OANDA_ACCOUNT_ID=<optional; only needed if pipLocation lookup matters to you>
+   OANDA_ACCOUNT_ID=<optional; picks which account's instrument list is used for the pipLocation lookup -- the lookup works without it, using the first account on the token>
    ```
 
    The environment variable wins if both are set.
@@ -110,13 +118,15 @@ data, not on any claim about algorithm quality.)
 Or run all three at once, across 2 instruments and 2 granularities (12
 runs total), using the ready-made demo config
 [`examples/configs/synthetic_demo.yaml`](examples/configs/synthetic_demo.yaml).
-This is the command `tests/test_readme_quickstart.py` runs verbatim offline
-in CI:
+Note its own `--out reports/synthetic_demo` — a directory distinct from
+the three used just above, so it can run right after them without
+`--overwrite`. This is the command `tests/test_readme_quickstart.py` runs
+verbatim offline in CI:
 
 <!-- readme:quickstart -->
 ```console
-$ fxbt run examples/configs/synthetic_demo.yaml --out reports
-reports
+$ fxbt run examples/configs/synthetic_demo.yaml --out reports/synthetic_demo
+reports/synthetic_demo
 RUN_ID                                           STATUS  TRADES  TOTAL_PIPS  ERROR
 000-sma_cross-EUR_USD-H1-20240101-20240301       ok      52      394.1
 001-sma_cross-EUR_USD-M15-20240101-20240301      ok      208     41.4
@@ -166,7 +176,10 @@ owner, by hand, with their own token.
 
 Three subcommands: `fetch`, `run`, `list-algos`. The output below is the
 real `--help` text (captured verbatim; re-run `fxbt <command> --help`
-yourself to confirm it hasn't drifted).
+yourself to confirm it hasn't drifted). It was captured with Python 3.13
+at the default terminal width — the layout varies by Python version (for
+example, `fetch --help`/`run --help` print `-i INSTR, --instrument INSTR`
+on 3.11/3.12 instead of the 3.13 form below) and by `COLUMNS`.
 
 <details>
 <summary><code>fxbt --help</code></summary>

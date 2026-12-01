@@ -9,6 +9,7 @@ reproduction, including the fresh-venv check the PLAN requires.
 cd fx-backtester   # repo root, on feat/t20-readme
 python3 -m venv .venv
 .venv/bin/pip install -e ".[dev]"
+source .venv/bin/activate   # Windows: .venv\Scripts\activate
 ```
 
 Expected: install succeeds, pulling `numpy`, `httpx`, `PyYAML`, `pytest==8.3.3`,
@@ -26,20 +27,23 @@ Expected: install succeeds, pulling `numpy`, `httpx`, `PyYAML`, `pytest==8.3.3`,
 Expected:
 - `ruff check .` → `All checks passed!`
 - `ruff format --check .` → no output (0 files need reformatting)
-- `pytest -q` → **`1401 passed`**, 0 failed, 0 skipped. (This includes
+- `pytest -q` → **`1403 passed`**, 0 failed, 0 skipped. (This includes
   the `perf`-marked benchmark test; `pytest -q -m "not perf"` gives
-  `1394 passed, 7 deselected` if you want to exclude it.)
+  `1396 passed, 7 deselected` if you want to exclude it.)
 
 This repo had 1372 passing tests before this task (deselecting `perf`)
-and 1379 including it; this task adds 22 new tests across the two new
-files below, for 1401 total.
+and 1379 including it; T20 added 22 new tests across the two new files
+below. Round 1 of this correction (card t_d60b83f3) added 2 more to
+`tests/test_readme_quickstart.py` (a doc-order regression test and its
+matching mutant guard), for 1403 total.
 
 ## New/changed files to test
 
 - `README.md` (rewritten)
 - `examples/configs/synthetic_demo.yaml` (new)
 - `examples/configs/oanda_demo.yaml` (new)
-- `tests/test_readme_quickstart.py` (new, 10 tests)
+- `tests/test_readme_quickstart.py` (12 tests as of round 1 of this
+  correction, card t_d60b83f3; 10 at T20's original hand-off)
 - `tests/test_public_api.py` (new, 12 tests)
 
 No file under `src/fxbt/`, `docs/PLAN.md`, `SPEC.md`, `pyproject.toml` or
@@ -53,7 +57,10 @@ matches exactly the 5 files above (plus `docs/tasks/t_acd86691/*`).
 
 **What to test:** `fxbt run examples/configs/synthetic_demo.yaml --out
 <dir>` (the exact command inside `<!-- readme:quickstart -->` /
-`<!-- /readme:quickstart -->` in README.md).
+`<!-- /readme:quickstart -->` in README.md — as of round 1 of this
+correction, `<dir>` is `reports/synthetic_demo`, not bare `reports`,
+so it does not collide with README §1's `reports/sma_cross`,
+`reports/rsi_reversion`, `reports/donchian_atr`).
 
 **Input:** that command, run from a directory containing a copy of
 `examples/configs/` (any fresh tmp dir; `tests/test_readme_quickstart.py`
@@ -190,6 +197,41 @@ exist, so `load_config` raises `ConfigError` → CLI usage/config error).
 **Automated as:**
 `tests/test_readme_quickstart.py::test_quickstart_mutant_b_a_failing_run_is_caught`.
 
+### 5b. Round-1 doc-order regression test + its mutant guard (R1)
+
+**What to test:** README §1's three per-algorithm commands
+(`--out reports/sma_cross`, `reports/rsi_reversion`, `reports/donchian_atr`)
+followed immediately by the marked quickstart command, in document order,
+in **one** directory.
+
+**Input:** run all four commands, extracted straight from README.md, in
+one tmp dir, in the order they appear in the doc.
+
+**Exact expected result:** exit code **0** for every one of the four
+commands. This is the regression guard for R1: before the fix, the
+quickstart's `--out reports` collided with `reports/` already being
+populated by §1, and exited 2 ("output directory reports already exists
+and is not empty").
+
+**Mutant guard (named `REVERT_QUICKSTART_OUT_TO_REPORTS` in the test
+docstring):** `test_quickstart_mutant_c_reverting_out_to_reports_collides_with_section1`
+reruns the same §1-then-quickstart sequence but overwrites the extracted
+quickstart `--out` value back to bare `reports` before running it, and
+asserts the run now exits **2** with `"already exists"` in stderr — i.e.
+it proves the regression test above would have caught the pre-R1 bug.
+I manually confirmed this by editing a scratch copy of README.md back to
+`--out reports` and re-running
+`pytest tests/test_readme_quickstart.py -k document_order` against it:
+it failed with exactly that exit-2/"already exists" error, then I
+restored the real README.md and the suite was green again.
+
+**Acceptance criterion covered:** SPEC AC1 (the architect's R1 required
+change) and the repo's "must fail under the obvious mutant" lesson.
+
+**Automated as:**
+`tests/test_readme_quickstart.py::test_section1_then_quickstart_run_in_document_order`
+and `::test_quickstart_mutant_c_reverting_out_to_reports_collides_with_section1`.
+
 ### 6. Fresh venv, no dev extras, the quickstart still works
 
 **What to test:** the T20 acceptance line "A fresh venv `pip install -e
@@ -201,7 +243,7 @@ python3 -m venv /tmp/t20-fresh        # use a path that is NOT noexec-mounted
 /tmp/t20-fresh/bin/pip install -e /path/to/fx-backtester
 mkdir -p /tmp/t20-fresh-run && cd /tmp/t20-fresh-run
 cp -r /path/to/fx-backtester/examples .
-/tmp/t20-fresh/bin/fxbt run examples/configs/synthetic_demo.yaml --out reports
+/tmp/t20-fresh/bin/fxbt run examples/configs/synthetic_demo.yaml --out reports/synthetic_demo
 ```
 
 (If your sandbox mounts `/tmp` `noexec` — check with `mount | grep /tmp`
@@ -267,13 +309,13 @@ exercised by the full suite and this task did not alter their behavior:
 .venv/bin/pytest -q
 ```
 
-Expected: **`1401 passed`** (0 failed, 0 skipped, 0 errors).
+Expected: **`1403 passed`** (0 failed, 0 skipped, 0 errors).
 
 ```bash
 .venv/bin/pytest -q -m "not perf"
 ```
 
-Expected: **`1394 passed, 7 deselected`**.
+Expected: **`1396 passed, 7 deselected`**.
 
 ## What I did NOT verify (and the tester should, per the card)
 

@@ -18,19 +18,28 @@ nothing invented.
 This is a **docs + tests only** change. No file under `src/fxbt/` was
 touched; `docs/PLAN.md` and `SPEC.md` are unchanged.
 
+**Round 1 correction (card t_d60b83f3, PR #22):** the marked quickstart's
+`--out` collided with README §1's `reports/` subdirectories when the
+README is followed in order (R1); bare `fxbt` in the quickstart commands
+would exit 127 before the venv is activated (R2); and the round-1 tester
+report had to add the filled-in §6 table (R3). This file's traceability
+table below, and `docs/tasks/t_d60b83f3/OWNER_GUIDE.md`, reflect those
+fixes.
+
 ## How to run it on the Mac
 
 ```bash
 cd fx-backtester   # this repo, on the feat/t20-readme branch
 python3 -m venv .venv
 .venv/bin/pip install -e ".[dev]"
+source .venv/bin/activate   # Windows: .venv\Scripts\activate
 .venv/bin/ruff check . && .venv/bin/ruff format --check .
 .venv/bin/pytest -q
 ```
 
 Expected: `ruff check`/`ruff format --check` print nothing but
 "All checks passed!"/no reformat diffs, and `pytest -q` prints
-`1401 passed` (no failures, no skips, no `perf` deselection needed —
+`1403 passed` (no failures, no skips, no `perf` deselection needed —
 `-q` alone runs everything including the `perf`-marked benchmark test).
 
 ## Step-by-step manual checks
@@ -41,6 +50,12 @@ Expected: `ruff check`/`ruff format --check` print nothing but
    ```bash
    .venv/bin/fxbt run examples/configs/synthetic_demo.yaml --out /tmp/t20-check
    ```
+
+   (The README itself uses `--out reports/synthetic_demo`, its own
+   directory distinct from the three per-algorithm `--out` dirs used just
+   above it in §1 — `reports/sma_cross`, `reports/rsi_reversion`,
+   `reports/donchian_atr` — so the quickstart still works when run right
+   after §1, in one directory, in document order.)
 
    Expected: prints `/tmp/t20-check` then a 12-row table (`RUN_ID STATUS
    TRADES TOTAL_PIPS ERROR`), every row `STATUS=ok`, exit code `0`
@@ -168,15 +183,15 @@ any test in this repo** — see the note under it.
 
 | SPEC AC | Status | Evidence |
 |---|---|---|
-| **1** — `pip install -e .` on 3.11+; README setup/token/5-min quickstart | **developer-verified (this task)** | Fresh venv, no dev extras, `pip install -e .` then `fxbt run examples/configs/synthetic_demo.yaml --out reports` — 12/12 `ok`, exit 0, byte-identical to the README (run in `/root/fresh_check` in this sandbox since `/tmp` here is `noexec`). `tests/test_readme_quickstart.py::test_readme_quickstart_command_produces_12_runs_and_summary_exit_0` and `::test_readme_quickstart_output_matches_doc_summary_table` run the same command from the dev venv in CI/offline. CI install step installs with `[dev]` on 3.11 and 3.13 (prior task, T1); this task's fresh-venv check additionally confirms the *undecorated* `pip install -e .` the README documents. |
+| **1** — `pip install -e .` on 3.11+; README setup/token/5-min quickstart | **developer-verified (this task, corrected in round 1)** | Fresh venv, no dev extras, `pip install -e .` then `fxbt run examples/configs/synthetic_demo.yaml --out reports/synthetic_demo` — 12/12 `ok`, exit 0, byte-identical to the README (run in `/root/fresh_check` in this sandbox since `/tmp` here is `noexec`). `tests/test_readme_quickstart.py::test_readme_quickstart_command_produces_12_runs_and_summary_exit_0`, `::test_readme_quickstart_output_matches_doc_summary_table` and the round-1 doc-order regression test `::test_section1_then_quickstart_run_in_document_order` (README §1's three commands followed by the marked quickstart, in one directory, in document order) run the same commands from the dev venv in CI/offline. CI install step installs with `[dev]` on 3.11 and 3.13 (prior task, T1); this task's fresh-venv check additionally confirms the *undecorated* `pip install -e .` the README documents. Round 1 also added `source .venv/bin/activate` to Setup, since the quickstart's bare `fxbt` otherwise exits 127 (`command not found`). |
 | **2** — `fxbt fetch` pagination/retry/cache reuse, mocked HTTP | prior task (T10, T11, T12) | `tests/oanda/test_fetcher.py`, `tests/cli/test_fetch_cli.py` (MockTransport pagination, retry, zero-request cache reuse). Not re-derived in this task; re-run as part of the full suite (1401 passed). |
-| **3** — live host rejected; token never in logs/output/files | prior task (T10, T12, T15) + **developer-verified (this task, scope check only)** | `tests/oanda/test_client.py` (host guard, canary-token redaction). This task's own new files (`README.md`, the two demo configs, the two new test files) were scanned by eye for the canary pattern and for any real-looking token — none present; `tests/test_repo_hygiene.py` (prior task) covers the whole tracked tree including these new files and passes. |
+| **3** — live host rejected; token never in logs/output/files | prior task (T10, T12, T15) + **developer-verified (this task, scope check only)** | `tests/oanda/test_client.py` (host guard, canary-token redaction); end-to-end canary scans `tests/e2e/test_run_batch.py::test_canary_token_never_appears_in_any_batch_file_workers_2` and `tests/oanda/test_fetcher.py::test_canary_token_never_appears_in_cache_files` (round 1, m8: these were under-cited before). This task's own new files (`README.md`, the two demo configs, the two new test files) were scanned by eye for the canary pattern and for any real-looking token — none present; `tests/test_repo_hygiene.py` (prior task) covers the whole tracked tree including these new files and passes. |
 | **4** — new algorithm ≤~20 lines in `algos/`, tutorial | prior task (T13, T18) | `tests/test_tutorial.py` (extracts and runs the tutorial's own ≤20-line example). Unchanged by this task; `docs/TUTORIAL.md` was read but not edited. |
 | **5** — `fxbt run` on ≥2×2×1 → per-run reports + summary | prior task (T14, T15) + **developer-verified (this task)** | `tests/e2e/test_run_batch.py` (prior task, OANDA-source E2E with a pre-filled mocked cache). This task additionally ran the synthetic 2×2×3=12-run demo config by hand multiple times (dev venv, fresh venv, and inside `tests/test_readme_quickstart.py`) and inspected every one of the 12 run directories' 4 files plus the 4 batch-level summary files for presence and structure. |
 | **6** — accounting correct on hand-computed cases | prior task (T4, T5) | `tests/test_engine.py`, `tests/test_stats.py` (the §3.5/§3.6 hand-computed tables). Unchanged by this task. |
 | **7** — offline HTML + stats; CSV/JSON match | prior task (T9, T15) + **developer-verified (this task, spot check)** | `tests/report/test_run_report.py` (prior task). This task opened `report.html` and `summary.html` from the 12-run demo batch, confirmed no `http(s)://` references and a visible chart/table (visual spot check, not a new automated test — the automated check is the prior task's). |
 | **8** — 1M synthetic candles < 5s, recorded | prior task (T8) | `tests/perf/test_benchmark.py` + `docs/BENCHMARK.md` (two recorded rows, both well under budget: 0.0232s and 0.0506s total). Unchanged by this task; re-ran as part of the full suite (included in the 1401). |
-| **9** — 3 examples E2E on synthetic data in CI, non-empty reports | prior task (T15, T16, T17) + **developer-verified (this task)** | `tests/examples/test_{sma_cross,rsi_reversion,donchian_atr}.py` (prior task, per-example E2E). This task ran all three individually via the flags form (README §1) and together via the 12-run demo config — every one of the 12 runs has ≥1 trade (`total_pips` nonzero in every row of the real output above) and a non-empty `report.html`/`trades.csv`. |
+| **9** — 3 examples E2E on synthetic data in CI, non-empty reports | prior task (T15, T16, T17) + **developer-verified (this task)** | `tests/examples/test_{sma_cross,rsi_reversion,donchian_atr}.py` (prior task, per-example E2E), plus the sma_cross-specific batch E2E `tests/e2e/test_run_batch.py::test_synthetic_batch_gives_at_least_one_trade_per_run` (round 1, m8: corrected the citation, which previously pointed at `tests/examples/test_sma_cross.py`, a file with no `run_batch`/report test). This task ran all three individually via the flags form (README §1) and together via the 12-run demo config — every one of the 12 runs has ≥1 trade (`total_pips` nonzero in every row of the real output above) and a non-empty `report.html`/`trades.csv`. |
 | **10** — CI runs tests + lint on every PR | prior task (T1) + **developer-verified (this task, re-confirmed)** | `.github/workflows/ci.yml` (prior task, unchanged). This PR's own CI run (see below) confirms `lint`, `test (3.11)`, `test (3.13)`, `ci` all green on this task's exact head. |
 | **11** — owner smoke-test script with a demo token, not in CI | prior task (T19) code; **NOT verified here or by CI, by design** | `tests/test_smoke_script.py` (prior task) covers `scripts/smoke_test.py`'s logic fully offline with the canary token and a mocked transport — that is the *only* automated coverage this acceptance criterion has or can have, since it is explicitly "owner runs it with their own real token, not run in CI." **Nothing in this repository — not this task, not any prior task, not CI — has ever actually made a request to the real OANDA API.** Running `scripts/smoke_test.py` with a real `OANDA_API_TOKEN` is the owner's own step; see "Step-by-step manual checks" §6 above. |
 | **Owner addition** — an example uses volume | prior task (T17) | `tests/examples/test_donchian_atr.py` (volume-confirmation tests: same OHLC, different volume ⇒ different signal). Unchanged by this task. |
