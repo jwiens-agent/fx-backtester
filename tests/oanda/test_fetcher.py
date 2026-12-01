@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import bisect
 import logging
+import random
 from datetime import UTC, datetime
 from urllib.parse import parse_qsl
 
@@ -112,7 +113,10 @@ def test_pagination_over_12345_candles_gives_3_pages():
 
     result = fetch_candles(server, "EUR_USD", "H1", 0, 12345 * 3600 + 3600, clock=lambda: 10**9)
 
-    assert result.pages == 3
+    # fix/fetch-short-page: page 3 (2345 candles) is short but that alone
+    # no longer ends pagination; a 4th, empty page confirms real end of
+    # data before coverage is trusted.
+    assert result.pages == 4
     assert len(result.candles) == 12345
     assert _parse_rfc3339(server.requests[0]["from"]) == 0
 
@@ -294,18 +298,23 @@ def test_pagination_error_against_a_server_that_never_advances():
 def test_retries_happen_inside_pagination_on_a_503(fake_clock, sleep_spy):
     page1 = _series(0, 5000, 60)
     page2 = _series(5000 * 60, 1500, 60)
-    page2_attempts = {"n": 0}
+    followup_calls = {"n": 0}
 
     def handler(request: httpx.Request) -> httpx.Response:
         query = dict(parse_qsl(request.url.query.decode()))
         if query["includeFirst"] == "true":
             candles = [_mk_candle(*row) for row in page1]
             return httpx.Response(200, json={"candles": candles})
-        page2_attempts["n"] += 1
-        if page2_attempts["n"] == 1:
+        followup_calls["n"] += 1
+        if followup_calls["n"] == 1:
             return httpx.Response(503, json={"errorMessage": "down"})
-        candles = [_mk_candle(*row) for row in page2]
-        return httpx.Response(200, json={"candles": candles})
+        if followup_calls["n"] == 2:
+            candles = [_mk_candle(*row) for row in page2]
+            return httpx.Response(200, json={"candles": candles})
+        # fix/fetch-short-page: page2 (1500 candles) is short, but that no
+        # longer ends pagination by itself; a real end-of-data empty page
+        # follows, just like a real OANDA server would send.
+        return httpx.Response(200, json={"candles": []})
 
     client = OandaClient(
         CANARY_TOKEN,
@@ -314,9 +323,9 @@ def test_retries_happen_inside_pagination_on_a_503(fake_clock, sleep_spy):
         sleep=sleep_spy,
     )
     result = fetch_candles(client, "EUR_USD", "M1", 0, 6500 * 60, clock=lambda: 10**9)
-    assert result.pages == 2
+    assert result.pages == 3  # page1 (full), page2 (short), the empty page after it
     assert len(result.candles) == 6500
-    assert page2_attempts["n"] == 2
+    assert followup_calls["n"] == 3  # 503, then page2, then the empty page
     assert len(sleep_spy.calls) >= 1
 
 
@@ -357,7 +366,9 @@ def test_fetch_stores_candles_and_a_second_identical_fetch_makes_zero_requests(t
         "EUR_USD", "H1", start, end, cache_dir=tmp_path, client=server, clock=lambda: 10**9
     )
     assert result.new_candles == 20
-    assert result.pages == 1
+    # fix/fetch-short-page: the 20-row page is short, but that alone no
+    # longer stops pagination; a 2nd, empty page confirms real end of data.
+    assert result.pages == 2
 
     loaded = load_candles(tmp_path, "EUR_USD", "H1", start, end)
     assert len(loaded) == 20
@@ -725,3 +736,202 @@ def test_fetch_candles_result_is_sorted_even_if_server_orders_oddly():
     result = fetch_candles(server, "EUR_USD", "H1", 0, 5 * 3600 + 3600, clock=lambda: 10**9)
     times = result.candles.time.astype("int64")
     assert np.all(np.diff(times) > 0)
+
+
+# ---------------------------------------------------------------------------
+# fix/fetch-short-page regression tests (card t_e84bfc69).
+#
+# The bug: `stop = page_size < PAGE_SIZE` treated ANY page shorter than
+# PAGE_SIZE as end of data, so a server that (for whatever reason) never
+# returns a full PAGE_SIZE-candle page looked identical to a server that
+# had genuinely run out of data. The owner hit this against the real
+# OANDA demo API: a years-long fetch stopped after ~2 pages (~10,000
+# candles) yet the cache recorded the entire requested range as covered,
+# silently truncating the rest with no error.
+#
+# Every test below (a)-(d) FAILS on pre-fix fetcher.py and PASSES after
+# the fix. (a) and (b) specifically fail if the old
+# `stop = page_size < PAGE_SIZE` condition is restored (the obvious
+# mutant); (c) and (d) cover the two remaining ways the fix must behave
+# correctly: real end of data must still be detected (c), and a page
+# bound violation must never leave the cache holding a falsely-covered
+# range (d).
+# ---------------------------------------------------------------------------
+
+
+class CursorCountsTowardPageServer(FakeCandleServer):
+    """(a) Mimics the owner's real-OANDA observation: once `includeFirst`
+    is `false`, the server treats the already-seen cursor candle as
+    occupying one of the `count` slots it would otherwise fill with new
+    data, so it serves genuinely only `PAGE_SIZE - 1` candles per
+    continuation page -- a page that is short by exactly one candle,
+    even though plenty more data remains.
+
+    Mutant killed: restoring `stop = page_size < PAGE_SIZE` in
+    `fetch_candles` treats every one of these PAGE_SIZE-1-length pages
+    as end of data and stops after the second page, truncating the
+    fetch and (before this fix) marking the whole range as covered.
+    """
+
+    def get_json(self, path, params=None):
+        params = dict(params or {})
+        self.requests.append(params)
+        from_s = _parse_rfc3339(params["from"])
+        include_first = params["includeFirst"] == "true"
+        count = int(params["count"])
+        if include_first:
+            idx = bisect.bisect_left(self._times, from_s)
+            limit = count
+        else:
+            idx = bisect.bisect_right(self._times, from_s)
+            limit = count - 1  # one slot "spent" accounting for the cursor
+        page = self._rows[idx : idx + max(limit, 0)]
+        return {
+            "candles": [_mk_candle(*row) for row in page],
+            "granularity": params["granularity"],
+            "instrument": self.instrument,
+        }
+
+
+def test_short_page_truncation_a_cursor_counted_page_still_returns_all_candles():
+    """(a) A 25,000-candle range must come back whole, with no gaps, even
+    though every page after the first reports only PAGE_SIZE - 1 new
+    candles. See `CursorCountsTowardPageServer` for the mutant killed."""
+    n = 25_000
+    step = 60
+    rows = _series(0, n, step)
+    server = CursorCountsTowardPageServer(rows)
+
+    result = fetch_candles(server, "EUR_USD", "M1", 0, n * step, clock=lambda: 10**9)
+
+    times = result.candles.time.astype("int64").tolist()
+    assert len(times) == n
+    assert times == [i * step for i in range(n)]
+    assert len(set(times)) == n
+    assert result.coverage_end == n * step
+
+
+class IrregularShortPageServer(FakeCandleServer):
+    """(b) Random page sizes between 1 and PAGE_SIZE (seeded, so the test
+    is deterministic), independent of (a)'s specific off-by-one pattern.
+    Ends on a genuinely empty page once the data is exhausted, exactly
+    like a real OANDA server would.
+
+    Mutant killed: restoring `stop = page_size < PAGE_SIZE` stops after
+    the very first page (which, with `PAGE_SIZE` up to 5000 and a random
+    size, is short almost certainly), well before the full range is
+    fetched.
+    """
+
+    def __init__(self, rows, seed, instrument="EUR_USD"):
+        super().__init__(rows, instrument=instrument)
+        self._rng = random.Random(seed)
+        self.page_sizes: list[int] = []
+
+    def get_json(self, path, params=None):
+        params = dict(params or {})
+        self.requests.append(params)
+        from_s = _parse_rfc3339(params["from"])
+        include_first = params["includeFirst"] == "true"
+        requested_count = int(params["count"])
+        if include_first:
+            idx = bisect.bisect_left(self._times, from_s)
+        else:
+            idx = bisect.bisect_right(self._times, from_s)
+        remaining = len(self._rows) - idx
+        if remaining <= 0:
+            page: list = []
+        else:
+            page_size = min(requested_count, remaining, self._rng.randint(1, PAGE_SIZE))
+            page = self._rows[idx : idx + page_size]
+        self.page_sizes.append(len(page))
+        return {
+            "candles": [_mk_candle(*row) for row in page],
+            "granularity": params["granularity"],
+            "instrument": self.instrument,
+        }
+
+
+def test_short_page_truncation_b_irregular_random_short_pages_cover_everything():
+    """(b) All candles present, sorted, unique, over a 30,000-candle range
+    served in irregular (seeded-random, 1..PAGE_SIZE) chunks."""
+    n = 30_000
+    step = 60
+    rows = _series(0, n, step)
+    server = IrregularShortPageServer(rows, seed=20240521)
+
+    result = fetch_candles(server, "EUR_USD", "M1", 0, n * step, clock=lambda: 10**9)
+
+    times = result.candles.time.astype("int64").tolist()
+    assert len(times) == n
+    assert times == sorted(times)
+    assert len(set(times)) == n
+    # Sanity: the fake really did serve more than one irregularly-sized
+    # page, including some genuinely short ones (otherwise this test
+    # would not exercise the fix at all).
+    assert len(server.requests) > 2
+    assert min(server.page_sizes) < PAGE_SIZE // 2
+
+
+def test_short_page_truncation_c_short_page_then_real_empty_page_is_the_only_way_to_finish(
+    tmp_path,
+):
+    """(c) A short page followed by a genuinely empty page (real end of
+    data, well before the requested `to`): the fetch completes, coverage
+    is recorded up to `to` (docs/tasks/t_e84bfc69's rule 2: coverage_end
+    is `to` when pagination ended via an empty page), and a second,
+    identical fetch makes zero requests."""
+    n = 50  # far fewer candles than the requested range below
+    step = 3600
+    rows = _series(0, n, step)
+    server = FakeCandleServer(rows)
+    start = 0
+    to_s = 10_000 * step  # requested range is far longer than the data
+
+    result = fetch(
+        "EUR_USD", "H1", start, to_s, cache_dir=tmp_path, client=server, clock=lambda: 10**9
+    )
+    assert result.new_candles == n
+    assert result.covered == [(np.datetime64(start, "s"), np.datetime64(to_s, "s"))]
+    loaded = load_candles(tmp_path, "EUR_USD", "H1", start, to_s)
+    assert len(loaded) == n
+
+    recorder = RecordingClient()
+    second = fetch(
+        "EUR_USD", "H1", start, to_s, cache_dir=tmp_path, client=recorder, clock=lambda: 10**9
+    )
+    assert second.pages == 0
+    assert second.new_candles == 0
+    assert recorder.calls == []
+
+
+def test_short_page_truncation_d_non_terminating_server_raises_and_caches_nothing(tmp_path):
+    """(d) A server that never advances the cursor at all (always serves
+    the same full page) must still raise `PaginationError`, through
+    `fetch()`, and must leave the cache holding NO coverage for the gap
+    at all -- never a falsely-truncated partial range."""
+
+    class StuckServer:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def get_json(self, path, params=None):
+            self.calls += 1
+            return {
+                "candles": [
+                    _mk_candle(0, 1.1, 1.1002, 1.0998, 1.1001, complete=True)
+                    for _ in range(PAGE_SIZE)
+                ]
+            }
+
+    server = StuckServer()
+    with pytest.raises(PaginationError):
+        fetch("EUR_USD", "H1", 0, 100_000, cache_dir=tmp_path, client=server, clock=lambda: 10**9)
+    assert server.calls > 0
+    # Nothing was ever stored: not even the cache directory exists.
+    assert not (tmp_path / "oanda").exists()
+
+    from fxbt.cache import missing_intervals
+
+    gaps = missing_intervals(tmp_path, "EUR_USD", "H1", 0, 100_000)
+    assert gaps == [(np.datetime64(0, "s"), np.datetime64(100_000, "s"))]

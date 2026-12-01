@@ -157,6 +157,13 @@ def _iso(time_s: int) -> str:
     return t.strftime("%Y-%m-%dT%H:%M:%S.000000000Z")
 
 
+def _epoch_s(iso_text: str) -> int:
+    base = iso_text[:-1] if iso_text.endswith("Z") else iso_text
+    if "." in base:
+        base = base.split(".", 1)[0]
+    return int(datetime.fromisoformat(base).replace(tzinfo=UTC).timestamp())
+
+
 def test_fetch_of_daily_candles_handles_pre_start_covering_candle(tmp_path):
     """B2, independent fixture: a daily fetch whose `from` sits 90 minutes
     after the covering candle's own start time must succeed, drop the
@@ -287,11 +294,18 @@ def test_second_fully_covered_fetch_makes_literally_no_calls_after_lookup_failur
             if path == "/v3/accounts" or path.endswith("/instruments"):
                 raise RuntimeError("lookup unavailable")
             count = int(params["count"])
-            from_iso = params["from"]
-            idx = next(
-                (i for i, r in enumerate(self._rows) if _iso(r[0]) == from_iso),
-                0,
-            )
+            include_first = params["includeFirst"] == "true"
+            from_s = _epoch_s(params["from"])
+            if include_first:
+                idx = next((i for i, r in enumerate(self._rows) if r[0] >= from_s), 0)
+            else:
+                # fix/fetch-short-page: a short (here, single-page) response
+                # must not be re-served forever once the cursor has passed
+                # it -- find the first row strictly after the cursor, and
+                # fall through to an empty page once the data is exhausted.
+                idx = next(
+                    (i for i, r in enumerate(self._rows) if r[0] > from_s), len(self._rows)
+                )
             page = self._rows[idx : idx + count]
             return {
                 "candles": [_mk_candle(*row) for row in page],
