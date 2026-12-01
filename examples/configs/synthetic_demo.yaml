@@ -1,0 +1,19 @@
+# Quickstart demo config: 3 algorithms x 2 instruments x 2 granularities
+# x 1 date range = 12 runs, all on deterministic synthetic data (no
+# network, no cache, no token). See README.md "5-minute quickstart" and
+# docs/PLAN.md §3.10 for the config format.
+name: synthetic-demo
+data:
+  source: synthetic
+  seed: 0
+algorithms:
+  - name: sma_cross
+    params: {fast: 10, slow: 30}
+  - name: rsi_reversion
+    params: {period: 14, oversold: 30, overbought: 70, midline: 50}
+  - name: donchian_atr
+    params: {period: 20, atr_period: 14}
+instruments: [EUR_USD, USD_JPY]
+granularities: [H1, M15]
+ranges:
+  - {from: "2024-01-01", to: "2024-03-01"}

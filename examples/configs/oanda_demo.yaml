@@ -1,0 +1,32 @@
+# Quickstart demo config: the same 3 algorithms x 2 instruments x 2
+# granularities x 1 date range = 12 runs as synthetic_demo.yaml, but
+# against real OANDA demo candles instead of synthetic data.
+#
+# This needs:
+#   - OANDA_API_TOKEN set in the environment (or a git-ignored .env in
+#     the repo root) -- see README.md "Getting a demo token".
+#   - either a pre-filled cache for EUR_USD/USD_JPY at H1/M15 covering
+#     the range below, or a plain network-connected run of
+#     `fxbt run examples/configs/oanda_demo.yaml`, which fetches any
+#     missing candles itself before running (pass --offline to fail
+#     instead of fetching, e.g. in a sandbox with no network access).
+#
+# Nothing in this repository has ever been run against the real OANDA
+# API with this config: it is provided for the owner to run by hand,
+# the same way scripts/smoke_test.py (docs/PLAN.md §8 T19) is. The repo's
+# own tests only load and plan it (fxbt.load_config / fxbt.batch.plan),
+# which performs no network access.
+name: oanda-demo
+data:
+  source: oanda
+algorithms:
+  - name: sma_cross
+    params: {fast: 10, slow: 30}
+  - name: rsi_reversion
+    params: {period: 14, oversold: 30, overbought: 70, midline: 50}
+  - name: donchian_atr
+    params: {period: 20, atr_period: 14}
+instruments: [EUR_USD, USD_JPY]
+granularities: [H1, M15]
+ranges:
+  - {from: "2024-01-01", to: "2024-03-01"}
