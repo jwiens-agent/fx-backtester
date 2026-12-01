@@ -121,7 +121,6 @@ def test_list_algos_exit_code_is_exactly_zero_not_just_truthy(
 ) -> None:
     result = _run(["list-algos", "--algos-dir", "algos"], cwd=tmp_path)
     assert result.returncode == 0
-    assert result.returncode is not True  # guards against a bool/int mixup
     for name in ("donchian_atr", "rsi_reversion", "sma_cross", "volume_breakout"):
         assert name in result.stdout
 
@@ -333,7 +332,9 @@ def test_wrong_length_signals_raises_value_error_naming_both_lengths() -> None:
             long_entry = np.zeros(len(candles) - 1, dtype=bool)
             return Signals.from_masks(len(candles) - 1, long_entry=long_entry)
 
-    with pytest.raises(ValueError, match=r"49.*50|does not match"):
+    with pytest.raises(
+        ValueError, match=r"wrong_length_tester: signals length 49 does not match candles length 50"
+    ):
         compute_signals(WrongLength(), candles)
 
 

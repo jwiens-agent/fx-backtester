@@ -31,11 +31,14 @@ optional — this is duck typing, not an interface check) that exposes
   sometimes easier to reason about for genuinely sequential logic.
   `reset()` is called once before each run if you override it.
 
-Either form only ever sees data at or before the current index: a
-`signals()` implementation can accidentally look ahead (e.g.
-`np.roll(candles.close, -1)`), which is why the no-lookahead rule below is
-something you check yourself, not something the method signature alone
-can guarantee for you.
+The two forms do not see the same thing. `on_candle` only ever receives
+the prefix `candles[: i + 1]`, so it cannot look ahead by construction.
+`signals()` is called once with the *entire* series — `candles.close` is
+the whole array, not a prefix — so a `signals()` implementation can
+accidentally look ahead (e.g. `np.roll(candles.close, -1)`), and avoiding
+that is your responsibility, not something the method signature alone
+guarantees for you. That is exactly what the no-lookahead rule below
+checks for.
 
 **Each algorithm file is self-contained.** A user file may `import fxbt`,
 `numpy`, and anything from the standard library — but **not** a sibling
@@ -53,7 +56,7 @@ Two rules, enforced in two different places:
   (`sma`, `rsi`, `atr`, `rolling_mean_prev`, `rolling_max_prev`,
   `rolling_min_prev`, `cross_above`, `cross_below`) are all written this
   way already, so composing them keeps you safe. `fxbt.testing.assert_no_lookahead`
-  (§5 below) catches a violation for you before you ever trust a backtest.
+  (§7 below) catches a violation for you before you ever trust a backtest.
 - **Fill at the next candle's open (the engine's responsibility, not
   yours).** A signal at index `i` is never filled at `candles.close[i]` or
   `candles.open[i]` — the engine always fills at `candles.open[i + 1]`, the
@@ -174,9 +177,11 @@ ranges:
 
 Only **ISO-8601** dates are accepted in `ranges[].from`/`ranges[].to` —
 `"2024-01-05"` or a full `"2024-01-05T00:00:00Z"` work, but a non-padded
-date like `"2024-1-5"` is rejected. Quote the date so YAML hands it to
-fxbt as a string, not a YAML-native timestamp. Real failure, run exactly
-as written (only the date changed to `2024-1-5`):
+date like `"2024-1-5"` is rejected. Quoting the date above is just a
+habit, not a requirement: fxbt's config loader keeps `ranges[].from`/`to`
+as plain strings whether or not they are quoted in YAML, so an unquoted
+`2024-01-01` works exactly the same. Real failure, run exactly as written
+(only the date changed to `2024-1-5`):
 
 ```console
 $ fxbt run --algo volume_breakout --algos-dir algos -i EUR_USD -g H1 --from "2024-1-5" --to "2024-02-01" --synthetic --out reports
@@ -246,7 +251,25 @@ Open `report.html` in a browser for the readable version, or load
 `fxbt.testing.assert_no_lookahead(algo, candles)` recomputes your
 algorithm's signals on several prefixes of `candles` and checks they
 agree with the full series up to each cut — the automated version of the
-"no lookahead" rule from §2. Call it from your own test, or interactively:
+"no lookahead" rule from §2. Call it from your own test, or interactively
+— but only from the directory that contains `algos/`, since the plain
+`from algos.volume_breakout import VolumeBreakout` below depends on
+`algos_dir`'s *parent* being importable as a package-less path entry (it
+works as a script, from the REPL, or with `python -m pytest`, all run
+from that directory). A test file under `tests/` run with plain `pytest`
+does **not** satisfy this (pytest's rootdir is not your cwd), so load the
+file directly instead:
+
+```python
+import importlib.util
+
+spec = importlib.util.spec_from_file_location(
+    "volume_breakout", "/path/to/algos/volume_breakout.py"
+)
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+VolumeBreakout = module.VolumeBreakout
+```
 
 ```python
 from fxbt.synthetic import synthetic_candles
@@ -263,39 +286,67 @@ for what that looks like.
 
 ## 8. Common mistakes
 
-**Lookahead.** Reaching past the current index, e.g. computing the SMA
-of `candles.close` shifted by `np.roll(x, -1)`, or an `on_candle` that
-peeks at `candles` instead of the prefix it was given. `assert_no_lookahead`
+**Lookahead.** Reaching past the current index inside `signals()` — e.g.
+computing the SMA of `candles.close` shifted by `np.roll(x, -1)`. (This
+cannot happen in `on_candle`: it only ever receives the prefix, never the
+full series, so there is nothing to peek past.) `assert_no_lookahead`
 catches this: swap the example's `avg_close = sma(candles.close, self.window)`
 for `avg_close = np.roll(sma(candles.close, self.window), -1)` and it
 fails immediately with `AssertionError: volume_breakout: lookahead
 detected in action at index ... for cut=...`.
 
 **Wrong length.** `signals()` must return a `Signals` whose arrays are
-exactly `len(candles)` long. Returning a truncated or padded array (e.g.
-forgetting that `rolling_mean_prev` already returns a full-length array
-with leading `NaN`s, and slicing it again) raises `ValueError:
-<name>: signals length N does not match candles length M` from
-`fxbt.algorithm.compute_signals` before a backtest ever runs.
+exactly `len(candles)` long. The usual way to get this wrong is building
+a boolean mask from an already-correct-length array and then slicing it
+again (e.g. forgetting that `rolling_mean_prev` already returns a
+full-length array with leading `NaN`s), and passing that now-too-short
+mask into `Signals.from_masks(len(candles), long_entry=...)`. That raises
+`ValueError: long_entry: length N does not match n=M` straight out of
+`Signals.from_masks` (`fxbt.signals`), before a backtest ever runs. (A
+self-consistent but too-short `Signals` — e.g.
+`Signals.from_masks(len(candles) - 1, ...)`, where the mask length and
+`n` agree with each other but not with `len(candles)` — surfaces the same
+mistake one level up instead, as `ValueError: <name>: signals length N
+does not match candles length M` from `fxbt.algorithm.compute_signals`.)
+Under `fxbt run`, either message shows up as that run's per-run
+`status="error"` in the summary table's `ERROR` column — exit **1**, not
+2 — the run is skipped, not the whole batch.
 
 **Sizes ≤ 0 (or non-finite) at an entry.** Size is only checked where the
 action is `LONG`/`SHORT`; a `NaN`, `inf`, zero, or negative size at an
-entry index raises `ValueError` (e.g. `"signals.size is <= 0 at index …
-where an entry is set"`) rather than being silently clamped or ignored —
-`fxbt` never guesses what a non-positive size was supposed to mean.
+entry index raises `ValueError: size: value <= 0 at index N where an
+entry is set` (or `size: non-finite value at index N where an entry is
+set`) straight out of `Signals.__init__` (`fxbt.signals`), rather than
+being silently clamped or ignored — `fxbt` never guesses what a
+non-positive size was supposed to mean. Under `fxbt run` this is also a
+per-run `status="error"` (exit **1**), same as "Wrong length" above.
 Everywhere *not* a LONG/SHORT entry, size is unconstrained (commonly left
 at the default `1.0`, as in `volume_breakout` above).
 
 **A bad or unknown parameter is a config error, caught before any run
-starts** — not a per-run failure. Running the exact example above with a
-parameter name the constructor does not accept:
+starts** — not a per-run failure, and so (unlike the two mistakes above)
+it is exit **2**, not 1. Running the exact example above with a
+parameter name the constructor does not accept, into a fresh output
+directory (reusing `reports/` from §5 here would instead hit the
+"output directory already exists" error below — see the note right
+after this example):
 
 ```console
-$ fxbt run --algo volume_breakout --algos-dir algos --param "not_a_param=1" -i EUR_USD -g H1 --from 2024-01-01 --to 2024-02-01 --synthetic --out reports
+$ fxbt run --algo volume_breakout --algos-dir algos --param "not_a_param=1" -i EUR_USD -g H1 --from 2024-01-01 --to 2024-02-01 --synthetic --out reports-bad-param
 fxbt run: algorithms[0].params.not_a_param: unknown parameter for volume_breakout (valid: volume_factor, window)
 $ echo "exit code: $?"
 exit code: 2
 ```
+
+No `reports-bad-param/` directory is created. This example deliberately
+uses its own `--out reports-bad-param` instead of reusing §5's
+`reports/`: `fxbt run` checks `--out` before it checks params, so running
+this exact command with `--out reports` *after* §5 has already created
+and populated that directory would instead print `fxbt run: output
+directory reports already exists and is not empty (use --overwrite)`
+(also exit 2) — masking the parameter error entirely. In general, re-run
+into an existing non-empty `--out` only with `--overwrite`, or point
+`--out` at a new or empty directory.
 
 The same is true for a parameter value your `__init__` itself rejects
 (e.g. by raising `ValueError`/`TypeError`): fxbt instantiates every
@@ -333,6 +384,14 @@ run, and turns that exception into the same kind of config error
 - `tests/test_tutorial.py` runs every command above end-to-end offline
   (extracts the two marked code blocks, writes them to a temp `algos/`
   and `cfg.yaml`, and drives `fxbt list-algos`/`fxbt run` through
-  `subprocess`), so this file cannot silently drift from the real CLI.
+  `subprocess`). It specifically checks, byte-for-byte against the real
+  CLI: the §4 `list-algos` row for `volume_breakout`, the §5 run's
+  summary stats line, and — running §5's `fxbt run ... --out reports`
+  and then §8's unknown-parameter command in that order inside one temp
+  directory, the order a reader actually hits them in — that §8's
+  command still produces the documented `unknown parameter` stderr line
+  and exit 2 rather than the `--out` directory-exists error. Those
+  specific lines cannot silently drift from the real CLI; other prose in
+  this file is not mechanically checked.
 - `docs/PLAN.md` §3 for the full design, §8 T18 for this task's spec.
 - `scripts/smoke_test.py` (T19) for exercising the real OANDA demo path.
