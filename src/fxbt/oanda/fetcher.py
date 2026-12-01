@@ -128,11 +128,97 @@ def _empty_candles(instrument: str, granularity: str) -> Candles:
     )
 
 
+#: Pagination (fix/fetch-short-page) no longer treats a short page as end
+#: of data (see `fetch_candles` below), so a real OANDA page may return
+#: far fewer *new* candles than `PAGE_SIZE` per request -- the owner's
+#: report observed `PAGE_SIZE - 1` new candles per page once
+#: `includeFirst` goes to `false` (the cursor candle counts toward
+#: `count`), and a degraded/irregular server could do worse still.
+#: `_page_bound` is sized assuming a page may contribute as few as
+#: `PAGE_SIZE // 2` new candles (half of the naive estimate used to use),
+#: while still raising `PaginationError` well before a server that never
+#: advances the cursor at all (e.g. one that keeps re-serving the same
+#: page) could loop indefinitely: each page that makes no progress still
+#: consumes one unit of this bound.
+_MIN_NEW_CANDLES_PER_PAGE = max(PAGE_SIZE // 2, 1)
+
+#: Above this gap between two consecutive stored candles (or between the
+#: requested `start` and the first stored candle), `fetch_candles` logs a
+#: WARNING -- never an error. Ordinary forex weekend/holiday closures are
+#: well under this (a plain weekend is ~2 days; an extended holiday week
+#: rarely exceeds 7 days), so 10 days is a generous floor that only fires
+#: on genuinely unusual gaps.
+_MAX_NORMAL_GAP_S = 10 * 24 * 3600
+
+
 def _page_bound(start_s: int, to_s: int, granularity_s: int) -> int:
-    """`ceil(estimated_candles / PAGE_SIZE) + 2` (docs/PLAN.md §3.8)."""
+    """`ceil(estimated_candles / (PAGE_SIZE // 2)) + 2`.
+
+    docs/PLAN.md §3.8 describes `ceil(estimated_candles / PAGE_SIZE) + 2`;
+    this doubles the allowance (see `_MIN_NEW_CANDLES_PER_PAGE` above) so a
+    legitimately short-paging server is never mistaken for one that never
+    terminates.
+    """
     span_s = max(to_s - start_s, 0)
     estimated_candles = span_s // granularity_s + 1
-    return math.ceil(estimated_candles / PAGE_SIZE) + 2
+    return math.ceil(estimated_candles / _MIN_NEW_CANDLES_PER_PAGE) + 2
+
+
+def _check_candle_integrity(
+    times: np.ndarray,
+    start_s: int,
+    granularity_s: int,
+    instrument: str,
+    granularity: str,
+) -> None:
+    """Defensive, log-only sanity check on the final (sorted) candle series.
+
+    This never raises: every anomaly here is logged as a WARNING, and the
+    fetch still returns normally (docs for this fix: "a warning, not an
+    error"). `times` is always already sorted non-decreasing by the
+    caller (it is `np.argsort`'d right before this is called), so this
+    only checks:
+
+    1. The first stored candle, and the gap between any two consecutive
+       stored candles, must not exceed
+       `max(2 * granularity, 10 days)`. The 10-day floor absorbs
+       ordinary forex weekend/holiday closures; the `2 * granularity`
+       term matters for granularities already wider than 10 days (e.g.
+       "W" or "M" -- a 31-day "M" candle is routinely ~28-31 days from
+       its neighbour, which must never warn).
+    """
+    if len(times) == 0:
+        return
+
+    start_threshold_s = max(2 * granularity_s, _MAX_NORMAL_GAP_S)
+
+    diffs = np.diff(times)
+    for idx in np.where(diffs > start_threshold_s)[0]:
+        logger.warning(
+            "fetch_candles: %s %s has a %.1f-day gap between stored candles at "
+            "%s and %s (> %.1f day(s) is unusual for this granularity; a normal "
+            "weekend/holiday gap is well under that)",
+            instrument,
+            granularity,
+            float(diffs[idx]) / 86400,
+            np.datetime64(int(times[idx]), "s"),
+            np.datetime64(int(times[idx + 1]), "s"),
+            float(start_threshold_s) / 86400,
+        )
+
+    first_gap_s = int(times[0]) - start_s
+    if first_gap_s > start_threshold_s:
+        logger.warning(
+            "fetch_candles: %s %s's first stored candle (%s) is %.1f day(s) "
+            "after the requested start (%s); expected within %.1f day(s) "
+            "(2x granularity, or up to 10 days across a weekend/holiday)",
+            instrument,
+            granularity,
+            np.datetime64(int(times[0]), "s"),
+            float(first_gap_s) / 86400,
+            np.datetime64(start_s, "s"),
+            float(start_threshold_s) / 86400,
+        )
 
 
 def fetch_candles(
@@ -196,7 +282,16 @@ def fetch_candles(
             **cache.ALIGNMENT,
         }
         body = client.get_json(f"/v3/instruments/{instrument}/candles", params=params)
-        page_candles = body.get("candles") or []
+        if not isinstance(body, dict):
+            raise PaginationError(
+                f"fetch_candles: {instrument} {granularity}: response has no " "'candles' list"
+            )
+        raw_candles = body.get("candles")
+        if not isinstance(raw_candles, list):
+            raise PaginationError(
+                f"fetch_candles: {instrument} {granularity}: response has no " "'candles' list"
+            )
+        page_candles = raw_candles
         if not page_candles:
             break
 
@@ -226,15 +321,20 @@ def fetch_candles(
         if incomplete_seen_at is not None:
             coverage_end_s = max(start_s, min(coverage_end_s, incomplete_seen_at))
 
-        page_size = len(page_candles)
         include_first = False
 
-        stop = page_size < PAGE_SIZE
+        # fix/fetch-short-page: a page shorter than PAGE_SIZE is NOT, by
+        # itself, a sign that pagination is done -- see the owner's bug
+        # report in docs/tasks/t_e84bfc69. Only these end pagination:
+        #   - the server returned an empty page (handled above, before
+        #     this point, by `if not page_candles: break`)
+        #   - the last candle time on this page is >= `to`
+        #   - an incomplete candle was seen (there is nothing to fetch
+        #     past "now")
+        stop = False
         if last_time_s is not None and last_time_s >= to_s:
             stop = True
         if incomplete_seen_at is not None:
-            # An incomplete candle only ever appears at "now"; there is
-            # nothing further to fetch past it.
             stop = True
         if stop:
             break
@@ -243,8 +343,9 @@ def fetch_candles(
         cursor_s = last_time_s
 
     order = np.argsort(times, kind="stable")
+    sorted_times = np.array(times, dtype=np.int64)[order]
     candles = Candles(
-        time=np.array(times, dtype=np.int64)[order],
+        time=sorted_times,
         open=np.array(opens, dtype=np.float64)[order],
         high=np.array(highs, dtype=np.float64)[order],
         low=np.array(lows, dtype=np.float64)[order],
@@ -253,6 +354,7 @@ def fetch_candles(
         instrument=instrument,
         granularity=granularity,
     )
+    _check_candle_integrity(sorted_times, start_s, granularity_s, instrument, granularity)
     return FetchCandlesResult(candles=candles, pages=pages, coverage_end=coverage_end_s)
 
 

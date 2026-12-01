@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import bisect
 import os
 import subprocess
 import sys
@@ -26,22 +27,47 @@ def _mk_candle(time_s: int, o: float, h: float, low: float, c: float, volume=100
     }
 
 
+def _epoch_s(iso_text: str) -> int:
+    base = iso_text[:-1] if iso_text.endswith("Z") else iso_text
+    if "." in base:
+        base = base.split(".", 1)[0]
+    return int(datetime.fromisoformat(base).replace(tzinfo=UTC).timestamp())
+
+
+# fix/fetch-short-page: the master data for the fake OANDA server below is
+# deliberately shorter (5 hourly candles) than some requested ranges, so a
+# realistic, cursor-aware fake is required -- a fake that always serves the
+# same fixed candles regardless of `from` (the old handler here) looks like
+# a server that never advances, and now correctly raises PaginationError
+# instead of silently stopping after one short page.
+_SUCCESS_ROWS = [
+    (
+        i * 3600,
+        1.1 + i * 0.0001,
+        1.1 + i * 0.0001 + 0.0002,
+        1.1 + i * 0.0001 - 0.0002,
+        1.1 + i * 0.0001 + 0.00005,
+    )
+    for i in range(5)
+]
+_SUCCESS_TIMES = [row[0] for row in _SUCCESS_ROWS]
+
+
 def _success_handler(request: httpx.Request) -> httpx.Response:
     path = request.url.path
     if path == "/v3/accounts":
         return httpx.Response(200, json={"accounts": [{"id": "001-002-0030-001"}]})
     if path.endswith("/instruments"):
         return httpx.Response(200, json={"instruments": [{"name": "EUR_USD", "pipLocation": -4}]})
-    candles = [
-        _mk_candle(
-            i * 3600,
-            1.1 + i * 0.0001,
-            1.1 + i * 0.0001 + 0.0002,
-            1.1 + i * 0.0001 - 0.0002,
-            1.1 + i * 0.0001 + 0.00005,
-        )
-        for i in range(5)
-    ]
+    params = dict(request.url.params)
+    from_s = _epoch_s(params["from"])
+    count = int(params.get("count", 5000))
+    if params.get("includeFirst") == "true":
+        idx = bisect.bisect_left(_SUCCESS_TIMES, from_s)
+    else:
+        idx = bisect.bisect_right(_SUCCESS_TIMES, from_s)
+    page = _SUCCESS_ROWS[idx : idx + count]
+    candles = [_mk_candle(*row) for row in page]
     return httpx.Response(200, json={"candles": candles})
 
 
