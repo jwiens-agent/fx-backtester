@@ -303,9 +303,7 @@ def test_second_fully_covered_fetch_makes_literally_no_calls_after_lookup_failur
                 # must not be re-served forever once the cursor has passed
                 # it -- find the first row strictly after the cursor, and
                 # fall through to an empty page once the data is exhausted.
-                idx = next(
-                    (i for i, r in enumerate(self._rows) if r[0] > from_s), len(self._rows)
-                )
+                idx = next((i for i, r in enumerate(self._rows) if r[0] > from_s), len(self._rows))
             page = self._rows[idx : idx + count]
             return {
                 "candles": [_mk_candle(*row) for row in page],
